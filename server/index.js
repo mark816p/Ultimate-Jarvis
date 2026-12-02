@@ -1,0 +1,473 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import express from 'express';
+import cors from 'cors';
+import {
+  ENV,
+  DIST_DIR,
+  CHAT_HISTORY_FILE,
+  JARVIS_VOICES,
+  getSettings,
+  saveSettings,
+} from './config.js';
+import { registerSseClient } from './events.js';
+import * as omnirouteManager from './omnirouteManager.js';
+import * as llmService from './llmService.js';
+import * as ttsService from './ttsService.js';
+import * as sttService from './sttService.js';
+import * as obsidianMemory from './obsidianMemory.js';
+import * as taskScheduler from './taskScheduler.js';
+import * as telemetry from './telemetry.js';
+import * as mcpManager from './mcpManager.js';
+import * as skillsManager from './skillsManager.js';
+
+const app = express();
+app.use(cors());
+app.use(express.json({ limit: '15mb' }));
+
+function readChatHistory() {
+  try {
+    if (fs.existsSync(CHAT_HISTORY_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(CHAT_HISTORY_FILE, 'utf8'));
+      return Array.isArray(parsed) ? parsed : [];
+    }
+  } catch {}
+  return [];
+}
+
+function writeChatHistory(items) {
+  fs.writeFileSync(CHAT_HISTORY_FILE, JSON.stringify(items.slice(-80), null, 2), 'utf8');
+}
+
+// --- Telemetry & Events ---
+
+app.get('/api/telemetry', async (_req, res) => {
+  const omniStatus = await omnirouteManager.refreshStatus();
+  res.json({
+    system: telemetry.getLiveSystemMetrics(),
+    omniroute: omniStatus,
+    settings: getSettings(),
+  });
+});
+
+app.get('/api/events', (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+  res.write(`event: omniroute_status\ndata: ${JSON.stringify(omnirouteManager.getStatus())}\n\n`);
+  registerSseClient(res);
+});
+
+// --- Models & Settings ---
+
+app.get('/api/models', async (_req, res) => {
+  const [gemini, omniroute] = await Promise.all([
+    llmService.fetchGeminiModels(),
+    llmService.fetchOmnirouteModels(),
+  ]);
+  res.json({
+    gemini,
+    omniroute,
+    omnirouteStatus: omnirouteManager.getStatus(),
+    voices: JARVIS_VOICES,
+  });
+});
+
+app.get('/api/settings', (_req, res) => {
+  res.json({ settings: getSettings(), voices: JARVIS_VOICES });
+});
+
+app.put('/api/settings', (req, res) => {
+  const updated = saveSettings(req.body || {});
+  res.json({ settings: updated });
+});
+
+// --- Chat & History ---
+
+app.get('/api/chat/history', (_req, res) => {
+  res.json({ messages: readChatHistory() });
+});
+
+app.delete('/api/chat/history', (_req, res) => {
+  writeChatHistory([]);
+  res.json({ ok: true });
+});
+
+app.post('/api/chat', async (req, res) => {
+  try {
+    const { messages, message, source = 'chat', overrideProvider, overrideModel } = req.body || {};
+    let msgList = Array.isArray(messages) ? messages : [];
+    if (msgList.length === 0 && message) {
+      const history = readChatHistory().slice(-14).map((m) => ({ role: m.role, content: m.content }));
+      msgList = [...history, { role: 'user', content: String(message) }];
+    }
+
+    if (msgList.length === 0) {
+      return res.status(400).json({ error: 'No messages provided' });
+    }
+
+    const result = await llmService.chat({
+      messages: msgList,
+      source,
+      overrideProvider,
+      overrideModel,
+    });
+
+    const lastUser = [...msgList].reverse().find((m) => m.role === 'user');
+    const history = readChatHistory();
+    if (lastUser) {
+      history.push({
+        id: `${Date.now()}-u`,
+        role: 'user',
+        content: lastUser.content,
+        source,
+        timestamp: new Date().toISOString(),
+      });
+    }
+    history.push({
+      id: `${Date.now()}-a`,
+      role: 'assistant',
+      content: result.reply,
+      provider: result.provider,
+      model: result.model,
+      latencyMs: result.latencyMs,
+      tokens: result.tokens,
+      fallbackNotice: result.fallbackNotice || null,
+      activeSkills: result.activeSkills || [],
+      toolCalls: result.toolCalls || [],
+      source,
+      timestamp: new Date().toISOString(),
+    });
+    writeChatHistory(history);
+
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// --- Speech-to-Text (Gemini Multimodal Audio) ---
+
+app.post('/api/stt', async (req, res) => {
+  try {
+    const { audioBase64, mimeType } = req.body || {};
+    const result = await sttService.transcribeAudio(audioBase64, mimeType);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// --- ElevenLabs TTS ---
+
+app.post('/api/tts', async (req, res) => {
+  try {
+    const { text, voiceId, voicePreset, voiceSpeed } = req.body || {};
+    const audioBuffer = await ttsService.synthesizeSpeech(text, {
+      voiceId,
+      voicePreset,
+      voiceSpeed,
+    });
+    res.setHeader('Content-Type', 'audio/mpeg');
+    res.setHeader('Content-Length', String(audioBuffer.length));
+    res.send(audioBuffer);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// --- Statistics ---
+
+app.get('/api/stats', async (_req, res) => {
+  const full = telemetry.getFullStats();
+  const { notes } = obsidianMemory.listNotes();
+  const tasks = taskScheduler.listTasks();
+  const schedules = taskScheduler.listSchedules();
+  res.json({
+    ...full,
+    memoryNoteCount: notes.length,
+    tasksTotal: tasks.length,
+    tasksDone: tasks.filter((t) => t.status === 'done').length,
+    schedulesActive: schedules.filter((s) => s.enabled).length,
+    omniroute: await omnirouteManager.refreshStatus(),
+  });
+});
+
+// --- Tasks & Scheduled Tasks ---
+
+app.get('/api/tasks', (_req, res) => {
+  res.json({ tasks: taskScheduler.listTasks() });
+});
+
+app.post('/api/tasks', (req, res) => {
+  try {
+    const task = taskScheduler.createTask(req.body || {});
+    res.status(201).json({ task });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/tasks/:id', (req, res) => {
+  try {
+    const task = taskScheduler.updateTask(req.params.id, req.body || {});
+    res.json({ task });
+  } catch (err) {
+    res.status(404).json({ error: err.message });
+  }
+});
+
+app.delete('/api/tasks/:id', (req, res) => {
+  try {
+    res.json(taskScheduler.deleteTask(req.params.id));
+  } catch (err) {
+    res.status(404).json({ error: err.message });
+  }
+});
+
+app.get('/api/schedules', (_req, res) => {
+  res.json({ schedules: taskScheduler.listSchedules() });
+});
+
+app.post('/api/schedules', (req, res) => {
+  try {
+    const schedule = taskScheduler.createSchedule(req.body || {});
+    res.status(201).json({ schedule });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/schedules/:id', (req, res) => {
+  try {
+    const schedule = taskScheduler.updateSchedule(req.params.id, req.body || {});
+    res.json({ schedule });
+  } catch (err) {
+    res.status(404).json({ error: err.message });
+  }
+});
+
+app.delete('/api/schedules/:id', (req, res) => {
+  try {
+    res.json(taskScheduler.deleteSchedule(req.params.id));
+  } catch (err) {
+    res.status(404).json({ error: err.message });
+  }
+});
+
+app.post('/api/schedules/:id/run', async (req, res) => {
+  try {
+    const result = await taskScheduler.runScheduleNow(req.params.id);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// --- Obsidian Memory ---
+
+app.get('/api/memory/notes', (_req, res) => {
+  res.json(obsidianMemory.listNotes());
+});
+
+app.get('/api/memory/note', (req, res) => {
+  try {
+    res.json(obsidianMemory.readNote(String(req.query.path || '')));
+  } catch (err) {
+    res.status(404).json({ error: err.message });
+  }
+});
+
+app.put('/api/memory/note', (req, res) => {
+  try {
+    const { path: notePath, content } = req.body || {};
+    res.json(obsidianMemory.writeNote(notePath, content));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/memory/note', (req, res) => {
+  try {
+    const { path: notePath, content = '' } = req.body || {};
+    res.status(201).json(obsidianMemory.writeNote(notePath, content));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/memory/note', (req, res) => {
+  try {
+    res.json(obsidianMemory.deleteNote(String(req.query.path || '')));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/memory/search', (req, res) => {
+  res.json({ notes: obsidianMemory.searchNotes(String(req.query.q || '')) });
+});
+
+// --- MCP Servers & Tools ---
+
+app.get('/api/mcp/servers', (_req, res) => {
+  res.json({ servers: mcpManager.listServers(), tools: mcpManager.getAllActiveTools() });
+});
+
+app.post('/api/mcp/servers', async (req, res) => {
+  try {
+    const server = mcpManager.addServer(req.body || {});
+    if (req.body?.autoConnect !== false && server.enabled) {
+      try {
+        const connected = await mcpManager.connectServer(server.id);
+        return res.status(201).json({ server: connected });
+      } catch (connErr) {
+        return res.status(201).json({ server: { ...server, status: 'error', lastError: connErr.message } });
+      }
+    }
+    res.status(201).json({ server });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/mcp/servers/:id', (req, res) => {
+  try {
+    res.json({ server: mcpManager.updateServer(req.params.id, req.body || {}) });
+  } catch (err) {
+    res.status(404).json({ error: err.message });
+  }
+});
+
+app.delete('/api/mcp/servers/:id', async (req, res) => {
+  try {
+    res.json(await mcpManager.deleteServer(req.params.id));
+  } catch (err) {
+    res.status(404).json({ error: err.message });
+  }
+});
+
+app.post('/api/mcp/servers/:id/connect', async (req, res) => {
+  try {
+    const server = await mcpManager.connectServer(req.params.id);
+    res.json({ server });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/mcp/servers/:id/disconnect', async (req, res) => {
+  try {
+    res.json(await mcpManager.disconnectServer(req.params.id));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/mcp/call', async (req, res) => {
+  try {
+    const { serverId, toolName, args } = req.body || {};
+    const result = await mcpManager.callTool(serverId, toolName, args);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// --- Skills ---
+
+app.get('/api/skills', (_req, res) => {
+  res.json({ skills: skillsManager.listSkills() });
+});
+
+app.get('/api/skills/:id', (req, res) => {
+  try {
+    res.json({ skill: skillsManager.getSkill(decodeURIComponent(req.params.id)) });
+  } catch (err) {
+    res.status(404).json({ error: err.message });
+  }
+});
+
+app.post('/api/skills', (req, res) => {
+  try {
+    const skill = skillsManager.saveSkill(req.body || {});
+    res.status(201).json({ skill });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/skills/:id', (req, res) => {
+  try {
+    const existing = skillsManager.getSkill(decodeURIComponent(req.params.id));
+    const skill = skillsManager.saveSkill({
+      slug: existing.slug,
+      name: req.body?.name ?? existing.name,
+      description: req.body?.description ?? existing.description,
+      body: req.body?.body ?? existing.body,
+    });
+    res.json({ skill });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/skills/:id/state', (req, res) => {
+  try {
+    const skill = skillsManager.setSkillState(decodeURIComponent(req.params.id), req.body || {});
+    res.json({ skill });
+  } catch (err) {
+    res.status(404).json({ error: err.message });
+  }
+});
+
+app.delete('/api/skills/:id', (req, res) => {
+  try {
+    res.json(skillsManager.deleteSkill(decodeURIComponent(req.params.id)));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// --- Graceful System Shutdown ---
+
+let shuttingDown = false;
+async function gracefulExit(signal = 'SHUTDOWN') {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`\n[JARVIS] Received ${signal}. Initiating shutdown sequence...`);
+  try {
+    await mcpManager.disconnectAllServers();
+  } catch {}
+  omnirouteManager.shutdownOmniroute();
+  setTimeout(() => process.exit(0), 250);
+}
+
+app.post('/api/system/shutdown', (_req, res) => {
+  res.json({ ok: true, message: 'J.A.R.V.I.S. powering down...' });
+  setTimeout(() => gracefulExit('API_SHUTDOWN'), 150);
+});
+
+process.on('SIGINT', () => gracefulExit('SIGINT'));
+process.on('SIGTERM', () => gracefulExit('SIGTERM'));
+process.on('SIGHUP', () => gracefulExit('SIGHUP'));
+
+// --- Static SPA Hosting ---
+
+if (fs.existsSync(DIST_DIR)) {
+  app.use(express.static(DIST_DIR));
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api/')) return next();
+    res.sendFile(path.join(DIST_DIR, 'index.html'));
+  });
+}
+
+app.listen(ENV.PORT, () => {
+  console.log(`[JARVIS] Interface active at http://localhost:${ENV.PORT}`);
+  omnirouteManager.ensureOmniroute().catch((err) => {
+    console.warn('[OmniRoute] Startup check error:', err.message);
+  });
+  mcpManager.connectEnabledServers().catch(() => {});
+  taskScheduler.startSchedulerLoop();
+});

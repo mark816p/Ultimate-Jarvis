@@ -1,0 +1,115 @@
+import { ENV, getSettings } from './config.js';
+import * as telemetry from './telemetry.js';
+
+export const VOICE_PRESETS = {
+  natural: {
+    stability: 0.38,
+    similarity_boost: 0.78,
+    style: 0.42,
+    use_speaker_boost: true,
+  },
+  cinematic: {
+    stability: 0.30,
+    similarity_boost: 0.80,
+    style: 0.55,
+    use_speaker_boost: true,
+  },
+  crisp: {
+    stability: 0.50,
+    similarity_boost: 0.82,
+    style: 0.28,
+    use_speaker_boost: true,
+  },
+};
+
+/**
+ * Strip Markdown artifacts and shape natural rhetorical phrasing & "speed bumps"
+ * so ElevenLabs delivers dynamic cadence instead of a flat monotone.
+ */
+export function shapeProsodyForJarvis(text) {
+  let out = String(text || '')
+    .replace(/```[\s\S]*?```/g, ' ... Code block omitted. ... ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/[*_~>]/g, '');
+
+  // Convert list markers into smooth spoken clauses
+  out = out.replace(/^\s*[-*•]\s+/gm, '... ').replace(/^\s*\d+\.\s+/gm, '... ');
+
+  // Convert paragraph breaks into natural breath pauses
+  out = out.replace(/\n{2,}/g, ' ... ').replace(/\n/g, ', ');
+
+  // Normalize colons into natural em-dash inflection
+  out = out.replace(/:\s+/g, ' — ');
+
+  // Add subtle conversational speed bumps after classic JARVIS transitions
+  out = out.replace(
+    /\b(Sir,|Indeed,|Certainly,|However,|Furthermore,|Of course,|Very well,|Naturally,|As you wish,)(?!\s*(\.\.\.|—))/gi,
+    '$1...'
+  );
+
+  // Add brief breath pause before contrastive conjunctions in long sentences
+  out = out.replace(/,\s+(but|yet|though|however)\s+/gi, ' — $1 ');
+
+  // Collapse excess whitespace and repeated ellipses
+  out = out
+    .replace(/(\.\.\.\s*){2,}/g, '... ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 2500);
+
+  return out;
+}
+
+/**
+ * Synthesize natural, dynamic speech using ElevenLabs multilingual v2 + prosody presets + speed.
+ */
+export async function synthesizeSpeech(rawText, options = {}) {
+  const settings = getSettings();
+  const voiceId = options.voiceId || settings.voiceId || ENV.ELEVENLABS_VOICE_ID;
+  const presetKey = options.voicePreset || settings.voicePreset || 'natural';
+  const preset = VOICE_PRESETS[presetKey] || VOICE_PRESETS.natural;
+
+  const rawSpeed = Number(options.voiceSpeed ?? settings.voiceSpeed ?? 1.06);
+  const speed = Number.isFinite(rawSpeed) ? Math.min(1.2, Math.max(0.75, rawSpeed)) : 1.06;
+
+  const text = shapeProsodyForJarvis(rawText);
+
+  if (!text) {
+    throw new Error('No text provided for speech synthesis');
+  }
+  if (!ENV.ELEVENLABS_API_KEY) {
+    throw new Error('ELEVENLABS_API_KEY is not configured');
+  }
+
+  const res = await fetch(
+    `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`,
+    {
+      method: 'POST',
+      headers: {
+        'xi-api-key': ENV.ELEVENLABS_API_KEY,
+        'Content-Type': 'application/json',
+        Accept: 'audio/mpeg',
+      },
+      body: JSON.stringify({
+        text,
+        model_id: 'eleven_multilingual_v2',
+        voice_settings: {
+          ...preset,
+          speed,
+        },
+      }),
+      signal: AbortSignal.timeout(30000),
+    }
+  );
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`ElevenLabs ${res.status}: ${errText.slice(0, 200)}`);
+  }
+
+  const arrayBuffer = await res.arrayBuffer();
+  telemetry.recordTtsCall();
+  return Buffer.from(arrayBuffer);
+}
