@@ -1,6 +1,6 @@
 {
   "name": "jarvis-assistant",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "J.A.R.V.I.S. AI Assistant with 1:1 HUD, Dual-Tier Gemini + OmniRoute, ElevenLabs Voice, Obsidian Memory, Tasks & Statistics",
   "type": "module",
   "scripts": {
@@ -13,7 +13,8 @@
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
-    "lucide-react": "^0.468.0"
+    "lucide-react": "^0.468.0",
+    "playwright-core": "^1.65.2"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.0",

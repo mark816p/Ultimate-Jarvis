@@ -7,6 +7,7 @@ import TasksPage from './components/TasksPage';
 import StatisticsPage from './components/StatisticsPage';
 import MemoryPage from './components/MemoryPage';
 import McpSkillsPage from './components/McpSkillsPage';
+import ActiveTasksPage from './components/ActiveTasksPage';
 import { useVoiceEngine } from './hooks/useVoiceEngine';
 
 export default function App() {
@@ -30,12 +31,23 @@ export default function App() {
   const [scheduleTick, setScheduleTick] = useState(0);
   const [memoryTick, setMemoryTick] = useState(0);
   const [toolTick, setToolTick] = useState(0);
+  const [activeTasks, setActiveTasks] = useState([]);
   const [shutdownBanner, setShutdownBanner] = useState(false);
 
-  const loadModels = useCallback(async () => {
+  const loadActiveTasks = useCallback(async () => {
+    try {
+      const res = await fetch('/api/active-tasks');
+      if (res.ok) {
+        const data = await res.json();
+        setActiveTasks(data.tasks || []);
+      }
+    } catch {}
+  }, []);
+
+  const loadModels = useCallback(async (forceRefresh = false) => {
     setRefreshingModels(true);
     try {
-      const res = await fetch('/api/models');
+      const res = await fetch(forceRefresh ? '/api/models?refresh=1' : '/api/models');
       if (res.ok) {
         const data = await res.json();
         setModels({ gemini: data.gemini || [], omniroute: data.omniroute || [] });
@@ -67,8 +79,9 @@ export default function App() {
       if (td.system) setTelemetry(td.system);
       if (td.omniroute) setOmnirouteStatus(td.omniroute);
     }
-    loadModels();
-  }, [loadModels]);
+    loadActiveTasks();
+    loadModels(false);
+  }, [loadActiveTasks, loadModels]);
 
   useEffect(() => {
     loadInitial();
@@ -109,12 +122,25 @@ export default function App() {
     es.addEventListener('skills_updated', () => {
       setToolTick((n) => n + 1);
     });
+    es.addEventListener('active_task_updated', () => {
+      loadActiveTasks();
+    });
+    es.addEventListener('active_task_log', (e) => {
+      try {
+        const { id, lines } = JSON.parse(e.data);
+        setActiveTasks((prev) =>
+          prev.map((t) =>
+            t.id === id ? { ...t, logs: [...(t.logs || []), ...lines].slice(-250) } : t
+          )
+        );
+      } catch {}
+    });
 
     return () => {
       clearInterval(tId);
       es.close();
     };
-  }, [loadInitial, loadModels]);
+  }, [loadActiveTasks, loadInitial, loadModels]);
 
   const handleUpdateSettings = useCallback(async (patch) => {
     setSettings((prev) => ({ ...prev, ...patch }));
@@ -237,6 +263,8 @@ export default function App() {
     await fetch('/api/system/shutdown', { method: 'POST' }).catch(() => {});
   };
 
+  const runningTasksCount = activeTasks.filter((t) => t.status === 'running').length;
+
   return (
     <div className="min-h-screen lg:h-screen flex flex-col hud-bg-canvas text-[#d4f5ff] lg:overflow-hidden">
       <TopHudBar
@@ -244,6 +272,7 @@ export default function App() {
         onSelectTab={setActiveTab}
         voiceState={voiceState}
         omnirouteStatus={omnirouteStatus}
+        runningTasksCount={runningTasksCount}
         onShutdown={handleShutdown}
       />
 
@@ -278,7 +307,7 @@ export default function App() {
             voices={voices}
             omnirouteStatus={omnirouteStatus}
             onUpdateSettings={handleUpdateSettings}
-            onRefreshModels={loadModels}
+            onRefreshModels={() => loadModels(true)}
             refreshingModels={refreshingModels}
             voiceState={voiceState}
             onToggleMic={startListening}
@@ -286,6 +315,13 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'active' && (
+          <ActiveTasksPage
+            tasks={activeTasks}
+            settings={settings}
+            onRefresh={loadActiveTasks}
+          />
+        )}
         {activeTab === 'tasks' && <TasksPage onScheduleEvent={scheduleTick} />}
         {activeTab === 'stats' && <StatisticsPage />}
         {activeTab === 'memory' && <MemoryPage onMemoryEvent={memoryTick} />}

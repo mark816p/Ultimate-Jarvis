@@ -63,7 +63,19 @@ export function getStatus() {
 export async function refreshStatus() {
   const open = await checkTcpPort(state.port, 250);
   if (open && state.status !== 'running') {
-    updateState({ status: 'running', lastError: null });
+    if (state.status === 'starting') {
+      // Wait for health endpoint during startup warm-up
+      try {
+        const h = await fetch(`http://127.0.0.1:${state.port}/api/monitoring/health`, {
+          signal: AbortSignal.timeout(1000),
+        });
+        if (h.ok) {
+          updateState({ status: 'running', lastError: null });
+        }
+      } catch {}
+    } else {
+      updateState({ status: 'running', lastError: null });
+    }
   } else if (!open && state.status === 'running') {
     updateState({ status: childProcess ? 'starting' : 'stopped' });
   }
@@ -133,30 +145,37 @@ export async function ensureOmniroute() {
       }
     });
 
-    // Non-blocking background poll up to 45s until TCP port accepts connections
+    // Non-blocking background poll up to 45s until /api/monitoring/health responds 200
     const startedAt = Date.now();
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = setInterval(async () => {
       const open = await checkTcpPort(port, 250);
       if (open) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-        console.log(`[OmniRoute] Ready on port ${port} (started by JARVIS, PID ${state.pid})`);
-        updateState({ status: 'running', lastError: null });
-        return;
+        try {
+          const healthRes = await fetch(`http://127.0.0.1:${port}/api/monitoring/health`, {
+            signal: AbortSignal.timeout(1500),
+          });
+          if (healthRes.ok) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+            console.log(`[OmniRoute] Healthy & ready on port ${port} (started by JARVIS, PID ${state.pid})`);
+            updateState({ status: 'running', lastError: null });
+            return;
+          }
+        } catch {}
       }
       if (Date.now() - startedAt > 45000) {
         clearInterval(pollTimer);
         pollTimer = null;
         if (state.status === 'starting') {
-          console.warn('[OmniRoute] Timed out waiting 45s for port readiness.');
+          console.warn('[OmniRoute] Timed out waiting 45s for health readiness.');
           updateState({
             status: 'error',
             lastError: 'Timed out waiting for OmniRoute on port ' + port,
           });
         }
       }
-    }, 500);
+    }, 700);
   } catch (err) {
     console.error('[OmniRoute] Failed to spawn:', err.message);
     updateState({ status: 'error', startedByUs: false, pid: null, lastError: err.message });

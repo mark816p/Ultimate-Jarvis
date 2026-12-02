@@ -4,6 +4,7 @@ import { Power } from 'lucide-react';
 const NAV_ITEMS = [
   { id: 'hud', label: 'HUD' },
   { id: 'chat', label: 'CHAT' },
+  { id: 'active', label: 'ACTIVE' },
   { id: 'tasks', label: 'TASKS' },
   { id: 'stats', label: 'STATS' },
   { id: 'memory', label: 'MEMORY' },
@@ -15,6 +16,7 @@ export default function TopHudBar({
   onSelectTab,
   voiceState,
   omnirouteStatus,
+  runningTasksCount = 0,
   onShutdown,
 }) {
   const [now, setNow] = useState(() => new Date());
@@ -105,13 +107,18 @@ export default function TopHudBar({
                 <button
                   key={item.id}
                   onClick={() => onSelectTab(item.id)}
-                  className={`px-2 sm:px-2.5 py-0.5 rounded-full text-[9px] sm:text-[11px] font-orbitron tracking-[0.1em] sm:tracking-[0.18em] whitespace-nowrap transition-all cursor-pointer ${
+                  className={`px-2 sm:px-2.5 py-0.5 rounded-full text-[9px] sm:text-[11px] font-orbitron tracking-[0.1em] sm:tracking-[0.18em] whitespace-nowrap transition-all cursor-pointer inline-flex items-center gap-1 ${
                     active
                       ? 'bg-[#5ce1ff]/20 text-[#9cf2ff] border border-[#5ce1ff]/50 shadow-[0_0_10px_rgba(92,225,255,0.28)]'
                       : 'text-[#7ab8cc]/75 hover:text-[#a6ecff] border border-transparent'
                   }`}
                 >
                   {item.label}
+                  {item.id === 'active' && runningTasksCount > 0 && (
+                    <span className="px-1.5 py-px rounded-full bg-[#6ce5ff]/25 text-[#9ef5ff] text-[9px] font-mono-hud animate-pulse">
+                      {runningTasksCount}
+                    </span>
+                  )}
                 </button>
               );
             })}

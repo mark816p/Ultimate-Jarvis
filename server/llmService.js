@@ -4,6 +4,11 @@ import * as obsidianMemory from './obsidianMemory.js';
 import * as telemetry from './telemetry.js';
 import * as mcpManager from './mcpManager.js';
 import * as skillsManager from './skillsManager.js';
+import * as nativeTools from './nativeTools.js';
+import * as activeTasksManager from './activeTasksManager.js';
+
+let geminiModelsCache = { data: null, fetchedAt: 0 };
+const GEMINI_CACHE_TTL_MS = 5 * 60 * 1000;
 
 const FALLBACK_GEMINI_MODELS = [
   { id: 'gemini-flash-lite-latest', name: 'Gemini Flash-Lite Latest', provider: 'gemini' },
@@ -14,10 +19,17 @@ const FALLBACK_GEMINI_MODELS = [
 ];
 
 /**
- * Fetch available chat-capable models from Gemini API.
+ * Fetch available chat-capable models from Gemini API (5-minute cache unless forceRefresh=true).
  */
-export async function fetchGeminiModels() {
+export async function fetchGeminiModels(forceRefresh = false) {
   if (!ENV.GEMINI_API_KEY) return FALLBACK_GEMINI_MODELS;
+  if (
+    !forceRefresh &&
+    geminiModelsCache.data &&
+    Date.now() - geminiModelsCache.fetchedAt < GEMINI_CACHE_TTL_MS
+  ) {
+    return geminiModelsCache.data;
+  }
   try {
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(
@@ -43,10 +55,12 @@ export async function fetchGeminiModels() {
           provider: 'gemini',
         };
       });
-    return models.length > 0 ? models : FALLBACK_GEMINI_MODELS;
+    const finalModels = models.length > 0 ? models : FALLBACK_GEMINI_MODELS;
+    geminiModelsCache = { data: finalModels, fetchedAt: Date.now() };
+    return finalModels;
   } catch (err) {
     console.warn('[LLM] Failed fetching Gemini models:', err.message);
-    return FALLBACK_GEMINI_MODELS;
+    return geminiModelsCache.data || FALLBACK_GEMINI_MODELS;
   }
 }
 
@@ -218,6 +232,18 @@ function sanitizeSchemaForGemini(schema) {
 }
 
 async function executeMcpToolCall(toolMap, fnName, args) {
+  if (fnName && fnName.startsWith('jarvis__')) {
+    try {
+      return await nativeTools.executeNativeTool(fnName, args, dispatchParallelAiTask);
+    } catch (err) {
+      return {
+        ok: false,
+        serverName: 'System',
+        toolName: fnName.replace(/^jarvis__/, ''),
+        output: `Error: ${err.message}`,
+      };
+    }
+  }
   const meta = toolMap.get(fnName);
   if (!meta) {
     return { ok: false, output: `Tool "${fnName}" is not registered.` };
@@ -500,8 +526,12 @@ export async function chat({
   }
 
   const memoryContext = obsidianMemory.buildContext(lastUserMsg);
-  const skillsInfo = source === 'scheduler' ? { active: [], catalog: [] } : skillsManager.resolveActiveSkills(lastUserMsg);
-  const mcpTools = source === 'scheduler' ? [] : mcpManager.getAllActiveTools();
+  const skillsInfo =
+    source === 'scheduler' ? { active: [], catalog: [] } : skillsManager.resolveActiveSkills(lastUserMsg);
+  const mcpTools =
+    source === 'scheduler' || source === 'parallel_task'
+      ? []
+      : [...nativeTools.getNativeTools(dispatchParallelAiTask), ...mcpManager.getAllActiveTools()];
   const systemInstruction = buildSystemInstruction(memoryContext, skillsInfo);
 
   const t0 = Date.now();
@@ -577,5 +607,46 @@ export async function chat({
     memoryUpdated: source !== 'scheduler',
     activeSkills: skillsInfo.active.map((s) => ({ id: s.id, slug: s.slug, name: s.name })),
     toolCalls: result.toolCalls || [],
+  };
+}
+
+/**
+ * Dispatch an AI task in the background so multiple tasks can run concurrently in the Active Tasks tab.
+ */
+export function dispatchParallelAiTask({ title, prompt, overrideProvider = null, overrideModel = null }) {
+  const settings = getSettings();
+  const chosen = routeModel(prompt, settings);
+  const task = activeTasksManager.createTask({
+    title: title || `AI Task: ${String(prompt || '').slice(0, 60)}`,
+    type: 'ai',
+    model: overrideModel || chosen.model,
+  });
+
+  activeTasksManager.appendLog(task.id, `[AI] Dispatched using ${chosen.provider}:${task.model}`);
+
+  chat({
+    messages: [{ role: 'user', content: String(prompt || '') }],
+    source: 'parallel_task',
+    overrideProvider,
+    overrideModel,
+  })
+    .then((res) => {
+      activeTasksManager.appendLog(
+        task.id,
+        `[AI] Completed in ${res.latencyMs}ms (${res.tokens} tokens, ${res.model})`
+      );
+      activeTasksManager.appendLog(task.id, res.reply);
+      activeTasksManager.completeTask(task.id, res.reply);
+    })
+    .catch((err) => {
+      activeTasksManager.appendLog(task.id, `[AI Error] ${err.message}`);
+      activeTasksManager.failTask(task.id, err.message);
+    });
+
+  return {
+    taskId: task.id,
+    status: 'running',
+    model: task.model,
+    message: `Parallel AI task started (ID: ${task.id}). Track live progress in the ACTIVE tab.`,
   };
 }

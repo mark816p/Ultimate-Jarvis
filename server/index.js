@@ -20,6 +20,10 @@ import * as taskScheduler from './taskScheduler.js';
 import * as telemetry from './telemetry.js';
 import * as mcpManager from './mcpManager.js';
 import * as skillsManager from './skillsManager.js';
+import * as activeTasksManager from './activeTasksManager.js';
+import * as appControl from './appControlService.js';
+import * as browserControl from './browserControlService.js';
+import * as claudeCodeService from './claudeCodeService.js';
 
 const app = express();
 app.use(cors());
@@ -61,9 +65,10 @@ app.get('/api/events', (req, res) => {
 
 // --- Models & Settings ---
 
-app.get('/api/models', async (_req, res) => {
+app.get('/api/models', async (req, res) => {
+  const forceRefresh = req.query.refresh === '1';
   const [gemini, omniroute] = await Promise.all([
-    llmService.fetchGeminiModels(),
+    llmService.fetchGeminiModels(forceRefresh),
     llmService.fetchOmnirouteModels(),
   ]);
   res.json({
@@ -430,6 +435,100 @@ app.delete('/api/skills/:id', (req, res) => {
   }
 });
 
+// --- Active Concurrent Tasks & Claude Code ---
+
+app.get('/api/active-tasks', (_req, res) => {
+  res.json({ tasks: activeTasksManager.listTasks() });
+});
+
+app.post('/api/active-tasks/claude-code', async (req, res) => {
+  try {
+    const { title, prompt, cwd, model, waitForCompletion = false } = req.body || {};
+    const result = await claudeCodeService.launchClaudeCodeTask({
+      title,
+      prompt,
+      cwd,
+      model,
+      waitForCompletion,
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/active-tasks/ai', (req, res) => {
+  try {
+    const { title, prompt, overrideProvider, overrideModel } = req.body || {};
+    if (!prompt || !String(prompt).trim()) {
+      return res.status(400).json({ error: 'Prompt is required' });
+    }
+    const result = llmService.dispatchParallelAiTask({
+      title,
+      prompt,
+      overrideProvider,
+      overrideModel,
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/active-tasks/:id/cancel', (req, res) => {
+  try {
+    res.json({ task: activeTasksManager.cancelTask(req.params.id) });
+  } catch (err) {
+    res.status(404).json({ error: err.message });
+  }
+});
+
+app.delete('/api/active-tasks/finished', (_req, res) => {
+  res.json({ tasks: activeTasksManager.clearFinished() });
+});
+
+// --- Direct App & Browser Control ---
+
+app.post('/api/control/app/open', async (req, res) => {
+  try {
+    const { appName, args } = req.body || {};
+    const result = await appControl.openApp(appName, args);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/control/app/list', async (_req, res) => {
+  try {
+    res.json({ apps: await appControl.listRunningApps() });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/control/app/close', async (req, res) => {
+  try {
+    const { appName } = req.body || {};
+    res.json(await appControl.closeApp(appName));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/control/browser/open', async (req, res) => {
+  try {
+    const { url } = req.body || {};
+    res.json(await browserControl.browserOpen(url));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/control/browser/close', async (_req, res) => {
+  res.json(await browserControl.browserClose());
+});
+
 // --- Graceful System Shutdown ---
 
 let shuttingDown = false;
@@ -437,6 +536,12 @@ async function gracefulExit(signal = 'SHUTDOWN') {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log(`\n[JARVIS] Received ${signal}. Initiating shutdown sequence...`);
+  try {
+    activeTasksManager.cancelAllRunning();
+  } catch {}
+  try {
+    await browserControl.browserClose();
+  } catch {}
   try {
     await mcpManager.disconnectAllServers();
   } catch {}

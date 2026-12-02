@@ -1,6 +1,122 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Send, Mic, MicOff, Volume2, VolumeX, Trash2, Brain, Wrench, Sparkles } from 'lucide-react';
+import {
+  Send,
+  Mic,
+  MicOff,
+  Volume2,
+  VolumeX,
+  Trash2,
+  Brain,
+  Wrench,
+  Sparkles,
+  Copy,
+  Check,
+} from 'lucide-react';
 import ModelSelector from './ModelSelector';
+
+function formatInline(text) {
+  const parts = String(text || '').split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return parts.map((part, i) => {
+    if (part.startsWith('**') && part.endsWith('**')) {
+      return (
+        <strong key={i} className="font-semibold text-[#e6f9ff]">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith('`') && part.endsWith('`')) {
+      return (
+        <code
+          key={i}
+          className="px-1.5 py-0.5 rounded bg-[#041d2b] border border-[#5ce1ff]/25 font-mono-hud text-[12px] text-[#8ef2ff]"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return part;
+  });
+}
+
+function CodeBlock({ lang, code }) {
+  const [copied, setCopied] = useState(false);
+  const handleCopy = () => {
+    navigator.clipboard?.writeText(code).catch(() => {});
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  };
+  return (
+    <div className="my-2 rounded border border-[#5ce1ff]/25 bg-[#01090f] overflow-hidden">
+      <div className="flex items-center justify-between px-3 py-1 bg-[#031622] border-b border-[#5ce1ff]/20 text-[10px] font-mono-hud text-[#7ab8cc]">
+        <span>{lang || 'code'}</span>
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="inline-flex items-center gap-1 text-[#8ef2ff] hover:text-white cursor-pointer"
+        >
+          {copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+          {copied ? 'COPIED' : 'COPY'}
+        </button>
+      </div>
+      <pre className="p-3 overflow-x-auto text-xs font-mono-hud text-[#d4f5ff] leading-relaxed">
+        <code>{code}</code>
+      </pre>
+    </div>
+  );
+}
+
+function MarkdownContent({ content }) {
+  const segments = String(content || '').split(/(```[\s\S]*?```)/g);
+  return (
+    <div className="space-y-1.5 text-sm leading-relaxed">
+      {segments.map((seg, idx) => {
+        if (seg.startsWith('```') && seg.endsWith('```')) {
+          const inner = seg.slice(3, -3);
+          const nlIdx = inner.indexOf('\n');
+          const lang = nlIdx >= 0 ? inner.slice(0, nlIdx).trim() : '';
+          const code = nlIdx >= 0 ? inner.slice(nlIdx + 1) : inner;
+          return <CodeBlock key={idx} lang={lang} code={code} />;
+        }
+
+        const lines = seg.split('\n');
+        return (
+          <div key={idx} className="space-y-1">
+            {lines.map((line, lIdx) => {
+              const trimmed = line.trim();
+              if (!trimmed) return <div key={lIdx} className="h-1.5" />;
+              if (/^#{1,3}\s+/.test(trimmed)) {
+                return (
+                  <div
+                    key={lIdx}
+                    className="font-orbitron text-xs tracking-wider text-[#9ef2ff] pt-1"
+                  >
+                    {formatInline(trimmed.replace(/^#{1,3}\s+/, ''))}
+                  </div>
+                );
+              }
+              if (/^[-*]\s+/.test(trimmed)) {
+                return (
+                  <div key={lIdx} className="flex gap-2 pl-1">
+                    <span className="text-[#6ce5ff]">•</span>
+                    <span>{formatInline(trimmed.replace(/^[-*]\s+/, ''))}</span>
+                  </div>
+                );
+              }
+              return <p key={lIdx}>{formatInline(line)}</p>;
+            })}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+const QUICK_PROMPTS = [
+  { label: 'Code with Claude', text: 'Use Claude Code to ' },
+  { label: 'Open Browser', text: 'Open https://github.com in the browser and summarize what you see.' },
+  { label: 'Launch App', text: 'Open VS Code for me.' },
+  { label: 'Run Parallel Tasks', text: 'Run two parallel background tasks: 1) ' },
+];
 
 export default function ChatPanel({
   messages,
@@ -143,13 +259,13 @@ export default function ChatPanel({
                 className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
               >
                 <div
-                  className={`max-w-[88%] sm:max-w-[78%] rounded-md px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap ${
+                  className={`max-w-[88%] sm:max-w-[78%] rounded-md px-4 py-2.5 text-sm leading-relaxed ${
                     isUser
-                      ? 'bg-[#072b3d]/80 border border-[#6ce5ff]/40 text-[#e4f9ff]'
+                      ? 'bg-[#072b3d]/80 border border-[#6ce5ff]/40 text-[#e4f9ff] whitespace-pre-wrap'
                       : 'bg-[#02111a]/90 border border-[#5ce1ff]/20 text-[#cceeff]'
                   }`}
                 >
-                  {msg.content}
+                  {isUser ? msg.content : <MarkdownContent content={msg.content} />}
                 </div>
                 <div className="mt-1 flex flex-wrap items-center gap-2 text-[10px] font-mono-hud text-[#6daec2]/75">
                   <span>{isUser ? 'USER' : 'J.A.R.V.I.S.'}</span>
@@ -205,6 +321,20 @@ export default function ChatPanel({
           </div>
         )}
         <div ref={endRef} />
+      </div>
+
+      {/* Quick Capability Chips */}
+      <div className="flex flex-wrap items-center gap-1.5 px-1">
+        {QUICK_PROMPTS.map((qp) => (
+          <button
+            key={qp.label}
+            type="button"
+            onClick={() => setInput(qp.text)}
+            className="px-2.5 py-1 rounded-full border border-[#5ce1ff]/20 bg-[#03121b]/70 hover:border-[#6ce5ff]/55 text-[10px] font-mono-hud text-[#8ad8ee] hover:text-[#d6f6ff] transition-all cursor-pointer"
+          >
+            + {qp.label}
+          </button>
+        ))}
       </div>
 
       {/* Input Bar */}
