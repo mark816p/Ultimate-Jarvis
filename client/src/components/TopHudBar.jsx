@@ -11,7 +11,7 @@ const NAV_ITEMS = [
   { id: 'tools', label: 'TOOLS' },
 ];
 
-export default function TopHudBar({
+const TopHudBar = React.memo(function TopHudBar({
   activeTab,
   onSelectTab,
   onNewChat,
@@ -275,4 +275,6 @@ export default function TopHudBar({
       </div>
     </header>
   );
-}
+});
+
+export default TopHudBar;

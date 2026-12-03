@@ -286,10 +286,12 @@ export function routeModel(userMessage, settings) {
     };
   }
 
-  // Auto mode: short/simple -> Gemini API; heavy/complex -> OpenCode
+  // Auto mode: heavy/complex -> OpenCode ONLY when verified ready; otherwise route directly to Gemini
   const text = (userMessage || '').trim();
   const isHeavy = text.length > 180 || HEAVY_KEYWORDS.test(text) || text.includes('\n');
-  if (isHeavy) {
+  const opencodeReady =
+    opencodeProbeState.status === 'ready' && (opencodeModelsCache.data?.length || 0) > 0;
+  if (isHeavy && opencodeReady) {
     return {
       provider: 'opencode',
       model: settings.opencodeModel || 'mimo-v2.6-flash-free',
@@ -507,23 +509,29 @@ async function callGemini({ model, systemInstruction, messages, mcpTools = [] })
 
       if (fnCalls.length > 0) {
         contents.push({ role: 'model', parts });
-        const responseParts = [];
-        for (const part of fnCalls) {
-          const fc = part.functionCall;
-          const execRes = await executeMcpToolCall(toolMap, fc.name, fc.args || {});
+        const execResults = await Promise.all(
+          fnCalls.map((part) => {
+            const fc = part.functionCall;
+            return executeMcpToolCall(toolMap, fc.name, fc.args || {}).then((execRes) => ({
+              fc,
+              execRes,
+            }));
+          })
+        );
+        const responseParts = execResults.map(({ fc, execRes }) => {
           executedCalls.push({
             name: execRes.toolName || fc.name,
             server: execRes.serverName || 'MCP',
             ok: execRes.ok,
             preview: execRes.output.slice(0, 180),
           });
-          responseParts.push({
+          return {
             functionResponse: {
               name: fc.name,
               response: { result: execRes.output },
             },
-          });
-        }
+          };
+        });
         contents.push({ role: 'user', parts: responseParts });
         continue;
       }
@@ -546,6 +554,167 @@ async function callGemini({ model, systemInstruction, messages, mcpTools = [] })
   }
 
   throw lastErr || new Error('Gemini API request failed');
+}
+
+async function callGeminiStream({ model, systemInstruction, messages, mcpTools = [], onDelta }) {
+  const requested = (model || 'gemini-flash-latest').replace(/^models\//, '');
+  const candidates = [requested];
+  for (const alt of ['gemini-flash-latest', 'gemini-flash-lite-latest']) {
+    if (!candidates.includes(alt)) candidates.push(alt);
+  }
+
+  const toolMap = new Map(mcpTools.map((t) => [t.fnName, t]));
+  const geminiTools =
+    mcpTools.length > 0
+      ? [
+          {
+            functionDeclarations: mcpTools.map((t) => ({
+              name: t.fnName,
+              description: t.description.slice(0, 500),
+              parameters: sanitizeSchemaForGemini(t.inputSchema),
+            })),
+          },
+        ]
+      : undefined;
+
+  let lastErr = null;
+
+  for (const cleanModel of candidates) {
+    const contents = messages.map((m) => ({
+      role: m.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: String(m.content || '') }],
+    }));
+
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      cleanModel
+    )}:streamGenerateContent?alt=sse&key=${encodeURIComponent(ENV.GEMINI_API_KEY)}`;
+
+    let totalTokens = 0;
+    const executedCalls = [];
+    let modelUnavailable = false;
+    let streamedAnyText = '';
+
+    for (let round = 0; round < 4; round++) {
+      const body = {
+        systemInstruction: { parts: [{ text: systemInstruction }] },
+        contents,
+        generationConfig: {
+          temperature: 0.7,
+          maxOutputTokens: 2048,
+        },
+      };
+      if (geminiTools) body.tools = geminiTools;
+
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(45000),
+      });
+
+      if (!res.ok || !res.body) {
+        const errText = await res.text().catch(() => '');
+        lastErr = new Error(`Gemini API ${res.status}: ${errText.slice(0, 240)}`);
+        if (!streamedAnyText && [404, 429, 503].includes(res.status)) {
+          modelUnavailable = true;
+          break;
+        }
+        throw lastErr;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let sseBuffer = '';
+      const roundParts = [];
+      let roundText = '';
+      let roundTokens = 0;
+
+      const processLine = (line) => {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) return;
+        const jsonStr = trimmed.slice(5).trim();
+        if (!jsonStr || jsonStr === '[DONE]') return;
+        try {
+          const data = JSON.parse(jsonStr);
+          if (data.usageMetadata?.totalTokenCount) {
+            roundTokens = data.usageMetadata.totalTokenCount;
+          }
+          const parts = data.candidates?.[0]?.content?.parts || [];
+          for (const part of parts) {
+            roundParts.push(part);
+            if (part.text && !part.thought) {
+              roundText += part.text;
+              streamedAnyText += part.text;
+              if (onDelta) onDelta(part.text);
+            }
+          }
+        } catch {}
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        sseBuffer += decoder.decode(value, { stream: true });
+        let nlIdx;
+        while ((nlIdx = sseBuffer.indexOf('\n')) !== -1) {
+          const line = sseBuffer.slice(0, nlIdx);
+          sseBuffer = sseBuffer.slice(nlIdx + 1);
+          processLine(line);
+        }
+      }
+      if (sseBuffer.trim()) {
+        processLine(sseBuffer);
+      }
+
+      totalTokens += roundTokens;
+      const fnCalls = roundParts.filter((p) => p.functionCall);
+
+      if (fnCalls.length > 0) {
+        contents.push({ role: 'model', parts: roundParts });
+        const execResults = await Promise.all(
+          fnCalls.map((part) => {
+            const fc = part.functionCall;
+            return executeMcpToolCall(toolMap, fc.name, fc.args || {}).then((execRes) => ({
+              fc,
+              execRes,
+            }));
+          })
+        );
+        const responseParts = execResults.map(({ fc, execRes }) => {
+          executedCalls.push({
+            name: execRes.toolName || fc.name,
+            server: execRes.serverName || 'MCP',
+            ok: execRes.ok,
+            preview: execRes.output.slice(0, 180),
+          });
+          return {
+            functionResponse: {
+              name: fc.name,
+              response: { result: execRes.output },
+            },
+          };
+        });
+        contents.push({ role: 'user', parts: responseParts });
+        continue;
+      }
+
+      const finalText = roundText.trim() || streamedAnyText.trim() || 'I apologize, sir, I received an empty response.';
+      if (!streamedAnyText && finalText && onDelta) {
+        onDelta(finalText);
+      }
+
+      return {
+        text: finalText,
+        tokens: totalTokens || Math.ceil((JSON.stringify(messages).length + finalText.length) / 4),
+        model: cleanModel,
+        toolCalls: executedCalls,
+      };
+    }
+
+    if (modelUnavailable) continue;
+  }
+
+  throw lastErr || new Error('Gemini streaming API request failed');
 }
 
 async function callOpencode({ model, systemInstruction, messages, mcpTools = [] }) {
@@ -613,14 +782,22 @@ async function callOpencode({ model, systemInstruction, messages, mcpTools = [] 
         tool_calls: msg.tool_calls,
       });
 
-      for (const tc of msg.tool_calls) {
-        const fnName = tc.function?.name;
-        let parsedArgs = {};
-        try {
-          parsedArgs = tc.function?.arguments ? JSON.parse(tc.function.arguments) : {};
-        } catch {}
+      const execResults = await Promise.all(
+        msg.tool_calls.map((tc) => {
+          const fnName = tc.function?.name;
+          let parsedArgs = {};
+          try {
+            parsedArgs = tc.function?.arguments ? JSON.parse(tc.function.arguments) : {};
+          } catch {}
+          return executeMcpToolCall(toolMap, fnName, parsedArgs).then((execRes) => ({
+            tc,
+            fnName,
+            execRes,
+          }));
+        })
+      );
 
-        const execRes = await executeMcpToolCall(toolMap, fnName, parsedArgs);
+      for (const { tc, fnName, execRes } of execResults) {
         executedCalls.push({
           name: execRes.toolName || fnName,
           server: execRes.serverName || 'MCP',
@@ -778,6 +955,133 @@ export async function chat({
         systemInstruction,
         messages,
         mcpTools,
+      });
+    } else {
+      telemetry.recordRequest({
+        provider: chosen.provider,
+        model: chosen.model,
+        source,
+        tokens: 0,
+        latencyMs: Date.now() - t0,
+        status: 'error',
+      });
+      throw primaryErr;
+    }
+  }
+
+  const latencyMs = Date.now() - t0;
+  telemetry.recordRequest({
+    provider: actualProvider,
+    model: result.model,
+    source,
+    tokens: result.tokens,
+    latencyMs,
+    status: 'ok',
+  });
+
+  if (source !== 'scheduler' && lastUserMsg) {
+    obsidianMemory
+      .recordAndExtractTurn(
+        lastUserMsg,
+        result.text,
+        { source, model: result.model, toolCalls: result.toolCalls },
+        runSmallTask
+      )
+      .catch(() => {});
+  }
+
+  return {
+    reply: result.text,
+    provider: actualProvider,
+    model: result.model,
+    latencyMs,
+    tokens: result.tokens,
+    fallbackNotice,
+    memoryUpdated: source !== 'scheduler',
+    activeSkills: skillsInfo.active.map((s) => ({ id: s.id, slug: s.slug, name: s.name })),
+    toolCalls: result.toolCalls || [],
+  };
+}
+
+/**
+ * Streaming chat completion entry point (SSE delta tokens via Gemini streaming API).
+ */
+export async function chatStream({
+  messages = [],
+  source = 'chat',
+  overrideProvider = null,
+  overrideModel = null,
+  extraSystemContext = '',
+  onDelta = null,
+}) {
+  const settings = getSettings();
+  const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
+
+  let chosen = routeModel(lastUserMsg, settings);
+  if (overrideProvider && ['gemini', 'opencode'].includes(overrideProvider)) {
+    chosen = {
+      provider: overrideProvider,
+      model:
+        overrideModel ||
+        (overrideProvider === 'gemini' ? settings.geminiModel : settings.opencodeModel),
+    };
+  } else if (overrideModel) {
+    chosen.model = overrideModel;
+  }
+
+  const memoryContext = obsidianMemory.buildContext(lastUserMsg);
+  const skillsInfo =
+    source === 'scheduler' ? { active: [], catalog: [] } : skillsManager.resolveActiveSkills(lastUserMsg);
+  const mcpTools =
+    source === 'scheduler' || source === 'parallel_task'
+      ? []
+      : [...nativeTools.getNativeTools(dispatchParallelAiTask), ...mcpManager.getAllActiveTools()];
+  const systemInstruction = buildSystemInstruction(memoryContext, skillsInfo, {
+    source,
+    extraSystemContext,
+  });
+
+  const t0 = Date.now();
+  let actualProvider = chosen.provider;
+  let result;
+  let fallbackNotice = null;
+
+  try {
+    if (String(chosen.model || '').startsWith('ollama/')) {
+      result = await callOllama({
+        model: chosen.model,
+        systemInstruction,
+        messages,
+      });
+      if (onDelta && result.text) onDelta(result.text);
+    } else if (chosen.provider === 'opencode') {
+      result = await callOpencode({
+        model: chosen.model,
+        systemInstruction,
+        messages,
+        mcpTools,
+      });
+      if (onDelta && result.text) onDelta(result.text);
+    } else {
+      result = await callGeminiStream({
+        model: chosen.model,
+        systemInstruction,
+        messages,
+        mcpTools,
+        onDelta,
+      });
+    }
+  } catch (primaryErr) {
+    if (chosen.provider === 'opencode') {
+      console.warn(`[LLM] OpenCode failed (${primaryErr.message}); falling back to Gemini Stream`);
+      actualProvider = 'gemini';
+      fallbackNotice = `OpenCode (${chosen.model}) unavailable — handled via Gemini fallback.`;
+      result = await callGeminiStream({
+        model: settings.geminiModel || 'gemini-flash-latest',
+        systemInstruction,
+        messages,
+        mcpTools,
+        onDelta,
       });
     } else {
       telemetry.recordRequest({

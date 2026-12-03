@@ -179,33 +179,39 @@ function pcmToWav(pcmBuffer) {
   return Buffer.concat([header, pcmBuffer]);
 }
 
+let cachedEarconPath = null;
+
+function ensureEarconFile() {
+  if (cachedEarconPath && fs.existsSync(cachedEarconPath)) {
+    return cachedEarconPath;
+  }
+  const totalSamples = Math.floor(SAMPLE_RATE * 0.085);
+  const pcm = Buffer.alloc(totalSamples * 2);
+  const half = Math.floor(totalSamples / 2);
+  for (let i = 0; i < totalSamples; i++) {
+    const freq = i < half ? 880 : 1320;
+    const localIdx = i < half ? i : i - half;
+    const localLen = i < half ? half : totalSamples - half;
+    const env = Math.sin((Math.PI * localIdx) / Math.max(1, localLen));
+    const val = Math.round(Math.sin((2 * Math.PI * freq * i) / SAMPLE_RATE) * 5200 * env);
+    pcm.writeInt16LE(val, i * 2);
+  }
+  const wav = pcmToWav(pcm);
+  const earconPath = path.join(os.tmpdir(), 'jarvis-earcon-cached.wav');
+  fs.writeFileSync(earconPath, wav);
+  cachedEarconPath = earconPath;
+  return cachedEarconPath;
+}
+
 /**
  * Play a subtle 85ms two-note sci-fi chime (880Hz -> 1320Hz) for instant wake feedback.
  */
 function playWakeEarcon() {
   try {
-    const totalSamples = Math.floor(SAMPLE_RATE * 0.085);
-    const pcm = Buffer.alloc(totalSamples * 2);
-    const half = Math.floor(totalSamples / 2);
-    for (let i = 0; i < totalSamples; i++) {
-      const freq = i < half ? 880 : 1320;
-      const localIdx = i < half ? i : i - half;
-      const localLen = i < half ? half : totalSamples - half;
-      const env = Math.sin((Math.PI * localIdx) / Math.max(1, localLen));
-      const val = Math.round(Math.sin((2 * Math.PI * freq * i) / SAMPLE_RATE) * 5200 * env);
-      pcm.writeInt16LE(val, i * 2);
-    }
-    const wav = pcmToWav(pcm);
-    const earconPath = path.join(os.tmpdir(), `jarvis-earcon-${Date.now()}.wav`);
-    fs.writeFileSync(earconPath, wav);
-    const child = spawn('ffplay', ['-nodisp', '-autoexit', '-loglevel', 'quiet', earconPath], {
+    const earconPath = ensureEarconFile();
+    spawn('ffplay', ['-nodisp', '-autoexit', '-loglevel', 'quiet', earconPath], {
       windowsHide: true,
       stdio: 'ignore',
-    });
-    child.on('close', () => {
-      try {
-        if (fs.existsSync(earconPath)) fs.unlinkSync(earconPath);
-      } catch {}
     });
   } catch {}
 }
@@ -338,6 +344,75 @@ export async function playAudioBufferHeadless(audioBuffer) {
   });
 }
 
+/**
+ * Stream TTS directly into ffplay stdin (pipe:0) with zero temp MP3 writes,
+ * starting playback on the first ElevenLabs chunk or hitting LRU cache instantaneously.
+ */
+export async function speakTextHeadless(rawText, options = {}) {
+  const result = await ttsService.synthesizeSpeechStream(rawText, options);
+  stopSpeaking();
+
+  const settings = getSettings();
+  isSpeaking = true;
+  resetVadSegment();
+  state.status = 'speaking';
+  emitStatus();
+
+  await new Promise((resolve) => {
+    const child = spawn('ffplay', ['-nodisp', '-autoexit', '-loglevel', 'quiet', '-i', 'pipe:0'], {
+      windowsHide: true,
+      stdio: ['pipe', 'ignore', 'ignore'],
+    });
+    ffplayProc = child;
+
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      if (ffplayProc === child) ffplayProc = null;
+      isSpeaking = false;
+      echoCooldownUntil = Date.now() + 600;
+      const followSec = Math.max(0, Number(settings.wakeFollowUpSeconds ?? 15));
+      state.followUpUntil = followSec > 0 ? Date.now() + followSec * 1000 : 0;
+      state.status = state.enabled ? 'listening' : 'stopped';
+      emitStatus();
+      resolve();
+    };
+
+    child.stdin?.on('error', () => {});
+    child.on('error', (err) => {
+      console.warn('[WakeWord] ffplay pipe error:', err.message);
+      finish();
+    });
+    child.on('close', finish);
+
+    (async () => {
+      try {
+        if (result.cachedBuffer) {
+          child.stdin?.end(result.cachedBuffer);
+          return;
+        }
+        const chunks = [];
+        for await (const chunk of result.webStream) {
+          const buf = Buffer.from(chunk);
+          if (result.cacheKey) chunks.push(buf);
+          if (finished || !child.stdin?.writable) break;
+          child.stdin.write(buf);
+        }
+        if (child.stdin?.writable) child.stdin.end();
+        if (result.cacheKey && chunks.length > 0) {
+          ttsService.storeTtsCache(result.cacheKey, Buffer.concat(chunks));
+        }
+      } catch (err) {
+        console.warn('[WakeWord] Headless TTS pipe stream failed:', err.message);
+        try {
+          child.stdin?.end();
+        } catch {}
+      }
+    })();
+  });
+}
+
 export function stopSpeaking() {
   if (ffplayProc) {
     try {
@@ -429,8 +504,7 @@ export async function handleTranscriptSegment(rawText, { speak = true } = {}) {
 
     if (speak && settings.wakeHeadlessSpeak !== false) {
       try {
-        const audio = await ttsService.synthesizeSpeech(ackReply);
-        await playAudioBufferHeadless(audio);
+        await speakTextHeadless(ackReply);
       } catch (err) {
         console.warn('[WakeWord] TTS ack failed:', err.message);
       }
@@ -455,8 +529,7 @@ export async function handleTranscriptSegment(rawText, { speak = true } = {}) {
 
     if (speak && settings.wakeHeadlessSpeak !== false) {
       try {
-        const audio = await ttsService.synthesizeSpeech(reflexResult.reply);
-        await playAudioBufferHeadless(audio);
+        await speakTextHeadless(reflexResult.reply);
       } catch {}
     }
     return {
@@ -515,8 +588,7 @@ export async function handleTranscriptSegment(rawText, { speak = true } = {}) {
 
     if (speak && settings.wakeHeadlessSpeak !== false) {
       try {
-        const audio = await ttsService.synthesizeSpeech(result.reply);
-        await playAudioBufferHeadless(audio);
+        await speakTextHeadless(result.reply);
       } catch (ttsErr) {
         console.warn('[WakeWord] Headless TTS failed:', ttsErr.message);
       }

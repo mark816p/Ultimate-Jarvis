@@ -1,7 +1,7 @@
 import React from 'react';
 import { Wifi } from 'lucide-react';
 
-export default function BottomHudBar({
+const BottomHudBar = React.memo(function BottomHudBar({
   telemetry,
   waveformBars = [],
   voiceState = 'idle',
@@ -144,4 +144,6 @@ export default function BottomHudBar({
       </div>
     </footer>
   );
-}
+});
+
+export default BottomHudBar;

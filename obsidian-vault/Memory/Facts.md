@@ -10,3 +10,4 @@ _Automatically curated by J.A.R.V.I.S. from conversations._
 - The user requested a draft for a TED Talk about artificial intelligence.
 - The user's project codename is Project Helios.
 - The project codename is Project Helios.
+- Project Helios is a designated strategic initiative currently in development.

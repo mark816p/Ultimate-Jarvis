@@ -5,6 +5,7 @@ import sys
 import time
 import numpy as np
 from faster_whisper import WhisperModel
+from faster_whisper.audio import decode_audio
 
 try:
     import webrtcvad
@@ -22,18 +23,47 @@ def emit(obj):
     sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
     sys.stdout.flush()
 
+def trim_pcm_with_vad(pcm_bytes, vad, pad_frames=5):
+    """Trim leading/trailing silence using webrtcvad on 30ms 16kHz frames (960 bytes)."""
+    frame_bytes = 960
+    total_frames = len(pcm_bytes) // frame_bytes
+    if total_frames == 0:
+        return b"", 0.0
+    if vad is None:
+        return pcm_bytes, 1.0
+
+    speech_frames = 0
+    first_idx = None
+    last_idx = None
+    for idx in range(total_frames):
+        off = idx * frame_bytes
+        if vad.is_speech(pcm_bytes[off:off + frame_bytes], 16000):
+            speech_frames += 1
+            if first_idx is None:
+                first_idx = idx
+            last_idx = idx
+
+    speech_ratio = speech_frames / total_frames
+    if speech_ratio < 0.08 or first_idx is None:
+        return b"", speech_ratio
+
+    start_frame = max(0, first_idx - pad_frames)
+    end_frame = min(total_frames, last_idx + pad_frames + 1)
+    return pcm_bytes[start_frame * frame_bytes:end_frame * frame_bytes], speech_ratio
+
 def main():
     t0 = time.perf_counter()
     model = WhisperModel("tiny.en", device="cpu", compute_type="int8", cpu_threads=8)
     vad = webrtcvad.Vad(2) if HAS_WEBRTCVAD else None
-    # Warm up CTranslate2 + Silero VAD kernels so the very first utterance is fast
+    # Warm up CTranslate2 kernels so the very first utterance is fast
     try:
         warmup_segs, _ = model.transcribe(
             np.zeros(8000, dtype=np.float32),
             language="en",
             beam_size=1,
             best_of=1,
-            vad_filter=True,
+            temperature=0.0,
+            vad_filter=False,
             without_timestamps=True,
             condition_on_previous_text=False,
         )
@@ -65,35 +95,27 @@ def main():
                     emit({"id": req_id, "ok": True, "transcript": "", "speechRatio": 0.0, "latencyMs": 1})
                     continue
 
-                speech_ratio = 1.0
-                if vad is not None:
-                    frame_bytes = 960  # 30ms @ 16kHz s16le mono
-                    total_frames = 0
-                    speech_frames = 0
-                    for off in range(0, len(pcm_bytes) - frame_bytes + 1, frame_bytes):
-                        total_frames += 1
-                        if vad.is_speech(pcm_bytes[off:off + frame_bytes], 16000):
-                            speech_frames += 1
-                    speech_ratio = (speech_frames / total_frames) if total_frames > 0 else 0.0
-                    if speech_ratio < 0.12:
-                        emit({
-                            "id": req_id,
-                            "ok": True,
-                            "transcript": "",
-                            "speechRatio": round(speech_ratio, 3),
-                            "latencyMs": round((time.perf_counter() - t_start) * 1000),
-                        })
-                        continue
+                trimmed_pcm, speech_ratio = trim_pcm_with_vad(pcm_bytes, vad)
+                if not trimmed_pcm:
+                    emit({
+                        "id": req_id,
+                        "ok": True,
+                        "transcript": "",
+                        "speechRatio": round(speech_ratio, 3),
+                        "latencyMs": round((time.perf_counter() - t_start) * 1000),
+                    })
+                    continue
 
-                audio_np = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+                audio_np = np.frombuffer(trimmed_pcm, dtype=np.int16).astype(np.float32) / 32768.0
                 segments, _ = model.transcribe(
                     audio_np,
                     language="en",
                     beam_size=1,
                     best_of=1,
+                    temperature=0.0,
                     max_new_tokens=64,
                     without_timestamps=True,
-                    vad_filter=True,
+                    vad_filter=(vad is None),
                     condition_on_previous_text=False,
                     initial_prompt=prompt,
                 )
@@ -111,14 +133,30 @@ def main():
                 if not fpath or not os.path.exists(fpath):
                     emit({"id": req_id, "ok": False, "error": "Audio file not found"})
                     continue
+
+                audio_f32 = decode_audio(fpath, sampling_rate=16000)
+                pcm_bytes = np.clip(audio_f32 * 32768.0, -32768, 32767).astype(np.int16).tobytes()
+                trimmed_pcm, speech_ratio = trim_pcm_with_vad(pcm_bytes, vad)
+                if not trimmed_pcm:
+                    emit({
+                        "id": req_id,
+                        "ok": True,
+                        "transcript": "",
+                        "speechRatio": round(speech_ratio, 3),
+                        "latencyMs": round((time.perf_counter() - t_start) * 1000),
+                    })
+                    continue
+
+                audio_np = np.frombuffer(trimmed_pcm, dtype=np.int16).astype(np.float32) / 32768.0
                 segments, _ = model.transcribe(
-                    fpath,
+                    audio_np,
                     language="en",
                     beam_size=1,
                     best_of=1,
+                    temperature=0.0,
                     max_new_tokens=64,
                     without_timestamps=True,
-                    vad_filter=True,
+                    vad_filter=(vad is None),
                     condition_on_previous_text=False,
                     initial_prompt=prompt,
                 )
@@ -127,6 +165,7 @@ def main():
                     "id": req_id,
                     "ok": True,
                     "transcript": text,
+                    "speechRatio": round(speech_ratio, 3),
                     "latencyMs": round((time.perf_counter() - t_start) * 1000),
                 })
 

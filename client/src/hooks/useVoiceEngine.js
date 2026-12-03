@@ -127,6 +127,7 @@ export function useVoiceEngine({ voiceId, voicePreset, voiceSpeed, onNewExchange
 
     let speechDetected = false;
     let lastSpeechAt = performance.now();
+    let lastUiUpdateAt = 0;
 
     const tick = () => {
       analyser.getByteFrequencyData(data);
@@ -142,11 +143,14 @@ export function useVoiceEngine({ voiceId, voicePreset, voiceSpeed, onNewExchange
       }
 
       const normLevel = Math.min(1, (sum / (half + 1)) * 1.6);
-      setAudioLevel(normLevel);
-      setWaveformBars(bars);
+      const now = performance.now();
+      if (now - lastUiUpdateAt >= 45) {
+        lastUiUpdateAt = now;
+        setAudioLevel(normLevel);
+        setWaveformBars(bars);
+      }
 
       if (vadOptions && mediaRecorderRef.current?.state === 'recording') {
-        const now = performance.now();
         if (normLevel >= VAD_SPEECH_THRESHOLD) {
           speechDetected = true;
           lastSpeechAt = now;
@@ -174,45 +178,72 @@ export function useVoiceEngine({ voiceId, voicePreset, voiceSpeed, onNewExchange
         setVoiceState('speaking');
         setVoiceError(null);
 
-        const res = await fetch('/api/tts', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            text,
-            voiceId: overrides.voiceId || voiceId,
-            voicePreset: overrides.voicePreset || voicePreset,
-            voiceSpeed: overrides.voiceSpeed ?? voiceSpeed,
-          }),
-        });
+        const payload = {
+          text,
+          voiceId: overrides.voiceId || voiceId,
+          voicePreset: overrides.voicePreset || voicePreset,
+          voiceSpeed: overrides.voiceSpeed ?? voiceSpeed,
+        };
 
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-          throw new Error(err.error || 'TTS failed');
-        }
+        const playAudioElement = async (srcUrl, revokeAfter = false) => {
+          const audio = new Audio(srcUrl);
+          audio.preload = 'auto';
+          audioElRef.current = audio;
 
-        const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        const audio = new Audio(url);
-        audioElRef.current = audio;
+          try {
+            const ctx = ensureAudioContext();
+            const source = ctx.createMediaElementSource(audio);
+            const analyser = ctx.createAnalyser();
+            analyser.fftSize = 128;
+            source.connect(analyser);
+            analyser.connect(ctx.destination);
+            analyserRef.current = analyser;
+            startVisualizerLoop(analyser, null);
+          } catch {}
 
+          try {
+            await new Promise((resolve, reject) => {
+              audio.onended = resolve;
+              audio.onerror = () => reject(new Error('Audio playback failed'));
+              audio.play().catch(reject);
+            });
+          } finally {
+            if (revokeAfter) URL.revokeObjectURL(srcUrl);
+          }
+        };
+
+        let streamed = false;
         try {
-          const ctx = ensureAudioContext();
-          const source = ctx.createMediaElementSource(audio);
-          const analyser = ctx.createAnalyser();
-          analyser.fftSize = 128;
-          source.connect(analyser);
-          analyser.connect(ctx.destination);
-          analyserRef.current = analyser;
-          startVisualizerLoop(analyser, null);
+          const prepRes = await fetch('/api/tts/prepare', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          if (prepRes.ok) {
+            const prep = await prepRes.json();
+            if (prep.streamUrl) {
+              await playAudioElement(prep.streamUrl, false);
+              streamed = true;
+            }
+          }
         } catch {}
 
-        await new Promise((resolve) => {
-          audio.onended = resolve;
-          audio.onerror = resolve;
-          audio.play().catch(resolve);
-        });
+        if (!streamed) {
+          const res = await fetch('/api/tts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
 
-        URL.revokeObjectURL(url);
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+            throw new Error(err.error || 'TTS failed');
+          }
+
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          await playAudioElement(url, true);
+        }
       } catch (err) {
         setVoiceError(err.message);
       } finally {

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import express from 'express';
 import cors from 'cors';
 import {
@@ -211,6 +212,78 @@ app.post('/api/chat', async (req, res) => {
   }
 });
 
+app.post('/api/chat/stream', async (req, res) => {
+  const sendSse = (event, payload) => {
+    if (res.writableEnded) return;
+    res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+  };
+
+  try {
+    const { messages, message, source = 'chat', overrideProvider, overrideModel } = req.body || {};
+    const ctx = conversationStore.getLlmContext(24);
+    let msgList = Array.isArray(messages) ? messages : [];
+    if (msgList.length === 0 && message) {
+      msgList = [...ctx.recentMessages, { role: 'user', content: String(message) }];
+    }
+
+    if (msgList.length === 0) {
+      return res.status(400).json({ error: 'No messages provided' });
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const lastUser = [...msgList].reverse().find((m) => m.role === 'user');
+    const reflexResult = lastUser?.content
+      ? voiceReflexes.matchAndRunReflex(lastUser.content, {
+          clearHistoryFn: () => conversationStore.clearActiveConversation(),
+        })
+      : null;
+
+    if (reflexResult) {
+      obsidianMemory.recordImmediateTurn(lastUser.content, reflexResult.reply, {
+        source,
+        model: reflexResult.model,
+        toolCalls: reflexResult.toolCalls,
+      });
+      if (!reflexResult.toolCalls?.some((t) => t.name === 'settings_control')) {
+        appendChatExchange(lastUser.content, reflexResult, source);
+      }
+      sendSse('delta', { text: reflexResult.reply });
+      sendSse('done', reflexResult);
+      return res.end();
+    }
+
+    const extraSystemContext = ctx.summary
+      ? `# Earlier Conversation Summary (Persistent Thread: ${ctx.title})\n${ctx.summary}`
+      : '';
+
+    const result = await llmService.chatStream({
+      messages: msgList,
+      source,
+      overrideProvider,
+      overrideModel,
+      extraSystemContext,
+      onDelta: (chunk) => sendSse('delta', { text: chunk }),
+    });
+
+    appendChatExchange(lastUser?.content || '', result, source);
+    conversationStore.maybeUpdateRollingSummary(llmService.runSmallTask).catch(() => {});
+
+    sendSse('done', result);
+    if (!res.writableEnded) res.end();
+  } catch (err) {
+    if (!res.headersSent) {
+      res.status(500).json({ error: err.message });
+    } else {
+      sendSse('error', { error: err.message });
+      if (!res.writableEnded) res.end();
+    }
+  }
+});
+
 // --- Speech-to-Text (Gemini Multimodal Audio) ---
 
 app.post('/api/stt', async (req, res) => {
@@ -223,21 +296,122 @@ app.post('/api/stt', async (req, res) => {
   }
 });
 
-// --- ElevenLabs TTS ---
+// --- ElevenLabs TTS (Streaming + LRU Cache) ---
+
+const preparedTts = new Map();
+const PREPARED_TTS_TTL_MS = 60 * 1000;
+const MAX_PREPARED_TTS = 50;
+
+function prunePreparedTts() {
+  const now = Date.now();
+  for (const [k, v] of preparedTts.entries()) {
+    if (now - v.createdAt > PREPARED_TTS_TTL_MS) {
+      preparedTts.delete(k);
+    }
+  }
+  while (preparedTts.size > MAX_PREPARED_TTS) {
+    const oldest = preparedTts.keys().next().value;
+    preparedTts.delete(oldest);
+  }
+}
+
+app.post('/api/tts/prepare', (req, res) => {
+  const { text, voiceId, voicePreset, voiceSpeed } = req.body || {};
+  if (!text || !String(text).trim()) {
+    return res.status(400).json({ error: 'No text provided for speech synthesis' });
+  }
+  prunePreparedTts();
+  const token = crypto.randomUUID();
+  preparedTts.set(token, {
+    text: String(text),
+    voiceId,
+    voicePreset,
+    voiceSpeed,
+    createdAt: Date.now(),
+  });
+  res.json({ token, streamUrl: `/api/tts/stream/${token}` });
+});
+
+app.get('/api/tts/stream/:token', async (req, res) => {
+  prunePreparedTts();
+  const entry = preparedTts.get(req.params.token);
+  if (!entry) {
+    return res.status(404).json({ error: 'TTS stream token expired or not found' });
+  }
+  preparedTts.delete(req.params.token);
+
+  try {
+    const result = await ttsService.synthesizeSpeechStream(entry.text, {
+      voiceId: entry.voiceId,
+      voicePreset: entry.voicePreset,
+      voiceSpeed: entry.voiceSpeed,
+    });
+
+    res.setHeader('Content-Type', result.contentType || 'audio/mpeg');
+    res.setHeader('Cache-Control', 'no-store');
+
+    if (result.cachedBuffer) {
+      res.setHeader('X-TTS-Cache', 'HIT');
+      res.setHeader('Content-Length', String(result.cachedBuffer.length));
+      return res.send(result.cachedBuffer);
+    }
+
+    res.setHeader('X-TTS-Cache', 'MISS');
+    const chunks = [];
+    for await (const chunk of result.webStream) {
+      const buf = Buffer.from(chunk);
+      if (result.cacheKey) chunks.push(buf);
+      if (!res.writableEnded) {
+        res.write(buf);
+      }
+    }
+    if (!res.writableEnded) res.end();
+    if (result.cacheKey && chunks.length > 0) {
+      ttsService.storeTtsCache(result.cacheKey, Buffer.concat(chunks));
+    }
+  } catch (err) {
+    if (!res.headersSent) {
+      res.status(500).json({ error: err.message });
+    } else if (!res.writableEnded) {
+      res.end();
+    }
+  }
+});
 
 app.post('/api/tts', async (req, res) => {
   try {
     const { text, voiceId, voicePreset, voiceSpeed } = req.body || {};
-    const audioBuffer = await ttsService.synthesizeSpeech(text, {
+    const result = await ttsService.synthesizeSpeechStream(text, {
       voiceId,
       voicePreset,
       voiceSpeed,
     });
-    res.setHeader('Content-Type', 'audio/mpeg');
-    res.setHeader('Content-Length', String(audioBuffer.length));
-    res.send(audioBuffer);
+    res.setHeader('Content-Type', result.contentType || 'audio/mpeg');
+    res.setHeader('Cache-Control', 'no-store');
+
+    if (result.cachedBuffer) {
+      res.setHeader('X-TTS-Cache', 'HIT');
+      res.setHeader('Content-Length', String(result.cachedBuffer.length));
+      return res.send(result.cachedBuffer);
+    }
+
+    res.setHeader('X-TTS-Cache', 'MISS');
+    const chunks = [];
+    for await (const chunk of result.webStream) {
+      const buf = Buffer.from(chunk);
+      if (result.cacheKey) chunks.push(buf);
+      if (!res.writableEnded) res.write(buf);
+    }
+    if (!res.writableEnded) res.end();
+    if (result.cacheKey && chunks.length > 0) {
+      ttsService.storeTtsCache(result.cacheKey, Buffer.concat(chunks));
+    }
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    if (!res.headersSent) {
+      res.status(500).json({ error: err.message });
+    } else if (!res.writableEnded) {
+      res.end();
+    }
   }
 });
 

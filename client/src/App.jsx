@@ -315,54 +315,121 @@ export default function App() {
   });
 
   const handleSendMessage = async (text) => {
+    const now = Date.now();
     const userMsg = {
-      id: `${Date.now()}-u`,
+      id: `${now}-u`,
       role: 'user',
       content: text,
       source: 'chat',
-      timestamp: new Date().toISOString(),
+      timestamp: new Date(now).toISOString(),
     };
-    setMessages((prev) => [...prev, userMsg]);
+    const assistantId = `${now}-a`;
+    const placeholderAssistant = {
+      id: assistantId,
+      role: 'assistant',
+      content: '',
+      source: 'chat',
+      streaming: true,
+      timestamp: new Date(now).toISOString(),
+    };
+
+    setMessages((prev) => [...prev, userMsg, placeholderAssistant]);
     setSending(true);
 
     try {
-      const res = await fetch('/api/chat', {
+      const res = await fetch('/api/chat/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: text, source: 'chat' }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
 
-      const assistantMsg = {
-        id: `${Date.now()}-a`,
-        role: 'assistant',
-        content: data.reply,
-        provider: data.provider,
-        model: data.model,
-        latencyMs: data.latencyMs,
-        tokens: data.tokens,
-        fallbackNotice: data.fallbackNotice || null,
-        activeSkills: data.activeSkills || [],
-        toolCalls: data.toolCalls || [],
-        source: 'chat',
-        timestamp: new Date().toISOString(),
+      if (!res.ok || !res.body) {
+        const errData = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+        throw new Error(errData.error || `HTTP ${res.status}`);
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let sseBuf = '';
+      let finalData = null;
+
+      const handleEventBlock = (block) => {
+        const lines = block.split(/\r?\n/);
+        let eventName = 'message';
+        const dataLines = [];
+        for (const line of lines) {
+          if (line.startsWith('event:')) eventName = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+        }
+        if (dataLines.length === 0) return;
+        const payload = JSON.parse(dataLines.join('\n'));
+        if (eventName === 'delta' && payload.text) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId ? { ...m, content: `${m.content}${payload.text}` } : m
+            )
+          );
+        } else if (eventName === 'done') {
+          finalData = payload;
+        } else if (eventName === 'error') {
+          throw new Error(payload.error || 'Streaming failed');
+        }
       };
-      setMessages((prev) => [...prev, assistantMsg]);
 
-      if (settings.voiceAutoSpeak) {
-        speakText(data.reply);
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        sseBuf += decoder.decode(value, { stream: true });
+        let sep;
+        while ((sep = sseBuf.indexOf('\n\n')) !== -1) {
+          const block = sseBuf.slice(0, sep);
+          sseBuf = sseBuf.slice(sep + 2);
+          if (block.trim()) handleEventBlock(block);
+        }
+      }
+      if (sseBuf.trim()) {
+        handleEventBlock(sseBuf);
+      }
+
+      if (finalData) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId
+              ? {
+                  ...m,
+                  content: finalData.reply || m.content,
+                  provider: finalData.provider,
+                  model: finalData.model,
+                  latencyMs: finalData.latencyMs,
+                  tokens: finalData.tokens,
+                  fallbackNotice: finalData.fallbackNotice || null,
+                  activeSkills: finalData.activeSkills || [],
+                  toolCalls: finalData.toolCalls || [],
+                  streaming: false,
+                }
+              : m
+          )
+        );
+        if (settings.voiceAutoSpeak && finalData.reply) {
+          speakText(finalData.reply);
+        }
+      } else {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === assistantId ? { ...m, streaming: false } : m))
+        );
       }
     } catch (err) {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `${Date.now()}-err`,
-          role: 'assistant',
-          content: `Apologies, sir. An error occurred: ${err.message}`,
-          timestamp: new Date().toISOString(),
-        },
-      ]);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === assistantId
+            ? {
+                ...m,
+                content: `Apologies, sir. An error occurred: ${err.message}`,
+                streaming: false,
+              }
+            : m
+        )
+      );
     } finally {
       setSending(false);
     }

@@ -1,6 +1,32 @@
 import { ENV, getSettings } from './config.js';
 import * as telemetry from './telemetry.js';
 
+const MAX_TTS_CACHE = 40;
+const MAX_CACHEABLE_CHARS = 280;
+const ttsCache = new Map();
+
+function buildTtsCacheKey({ voiceId, presetKey, speed, text }) {
+  return `${voiceId}|${presetKey}|${speed.toFixed(2)}|${text}`;
+}
+
+export function storeTtsCache(key, buffer) {
+  if (!key || !Buffer.isBuffer(buffer) || buffer.length === 0) return;
+  if (ttsCache.has(key)) ttsCache.delete(key);
+  ttsCache.set(key, buffer);
+  while (ttsCache.size > MAX_TTS_CACHE) {
+    const oldestKey = ttsCache.keys().next().value;
+    ttsCache.delete(oldestKey);
+  }
+}
+
+function getTtsFromCache(key) {
+  if (!key || !ttsCache.has(key)) return null;
+  const buf = ttsCache.get(key);
+  ttsCache.delete(key);
+  ttsCache.set(key, buf);
+  return buf;
+}
+
 export const VOICE_PRESETS = {
   natural: {
     stability: 0.38,
@@ -63,10 +89,11 @@ export function shapeProsodyForJarvis(text) {
 }
 
 /**
- * Synthesize natural, low-latency speech using ElevenLabs Flash v2.5 streaming endpoint (~700ms),
+ * Synthesize natural, low-latency speech stream using ElevenLabs Flash v2.5
+ * streaming endpoint (optimize_streaming_latency=4, mp3_22050_32) with in-memory LRU cache,
  * falling back automatically to eleven_multilingual_v2 if Flash v2.5 fails.
  */
-export async function synthesizeSpeech(rawText, options = {}) {
+export async function synthesizeSpeechStream(rawText, options = {}) {
   const settings = getSettings();
   const voiceId = options.voiceId || settings.voiceId || ENV.ELEVENLABS_VOICE_ID;
   const presetKey = options.voicePreset || settings.voicePreset || 'natural';
@@ -80,6 +107,18 @@ export async function synthesizeSpeech(rawText, options = {}) {
   if (!text) {
     throw new Error('No text provided for speech synthesis');
   }
+
+  const key = buildTtsCacheKey({ voiceId, presetKey, speed, text });
+  const cachedBuffer = getTtsFromCache(key);
+  if (cachedBuffer) {
+    return {
+      cachedBuffer,
+      cacheKey: key,
+      cacheHit: true,
+      contentType: 'audio/mpeg',
+    };
+  }
+
   if (!ENV.ELEVENLABS_API_KEY) {
     throw new Error('ELEVENLABS_API_KEY is not configured');
   }
@@ -88,7 +127,7 @@ export async function synthesizeSpeech(rawText, options = {}) {
     {
       url: `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(
         voiceId
-      )}/stream?optimize_streaming_latency=3`,
+      )}/stream?optimize_streaming_latency=4&output_format=mp3_22050_32`,
       model_id: 'eleven_flash_v2_5',
       voice_settings: {
         stability: preset.stability,
@@ -97,7 +136,7 @@ export async function synthesizeSpeech(rawText, options = {}) {
       },
     },
     {
-      url: `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`,
+      url: `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}/stream`,
       model_id: 'eleven_multilingual_v2',
       voice_settings: {
         ...preset,
@@ -124,19 +163,42 @@ export async function synthesizeSpeech(rawText, options = {}) {
         signal: AbortSignal.timeout(25000),
       });
 
-      if (!res.ok) {
-        const errText = await res.text();
+      if (!res.ok || !res.body) {
+        const errText = await res.text().catch(() => '');
         lastErr = new Error(`ElevenLabs ${attempt.model_id} ${res.status}: ${errText.slice(0, 200)}`);
         continue;
       }
 
-      const arrayBuffer = await res.arrayBuffer();
       telemetry.recordTtsCall();
-      return Buffer.from(arrayBuffer);
+      return {
+        webStream: res.body,
+        cacheKey: text.length <= MAX_CACHEABLE_CHARS ? key : null,
+        cacheHit: false,
+        contentType: 'audio/mpeg',
+      };
     } catch (err) {
       lastErr = err;
     }
   }
 
   throw lastErr || new Error('ElevenLabs speech synthesis failed');
+}
+
+/**
+ * Synthesize full speech Buffer (backed by the same streaming endpoint + LRU cache).
+ */
+export async function synthesizeSpeech(rawText, options = {}) {
+  const result = await synthesizeSpeechStream(rawText, options);
+  if (result.cachedBuffer) {
+    return result.cachedBuffer;
+  }
+  const chunks = [];
+  for await (const chunk of result.webStream) {
+    chunks.push(Buffer.from(chunk));
+  }
+  const buf = Buffer.concat(chunks);
+  if (result.cacheKey) {
+    storeTtsCache(result.cacheKey, buf);
+  }
+  return buf;
 }

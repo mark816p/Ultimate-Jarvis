@@ -3,12 +3,30 @@ import path from 'node:path';
 import { getSettings } from './config.js';
 import { broadcastEvent } from './events.js';
 
+let initializedVaultRoot = null;
+let contextCache = {
+  vaultRoot: null,
+  dateStr: null,
+  baseContext: null,
+  knowledgeFiles: null,
+};
+
+export function invalidateMemoryCache() {
+  contextCache = {
+    vaultRoot: null,
+    dateStr: null,
+    baseContext: null,
+    knowledgeFiles: null,
+  };
+}
+
 function getVaultRoot() {
   return getSettings().vaultPath;
 }
 
 function ensureVaultStructure() {
-  const root = getVaultRoot();
+  const root = path.resolve(getVaultRoot());
+  if (initializedVaultRoot === root && fs.existsSync(root)) return;
   const dirs = [
     root,
     path.join(root, '.obsidian'),
@@ -64,6 +82,7 @@ function ensureVaultStructure() {
       fs.writeFileSync(abs, f.content, 'utf8');
     }
   }
+  initializedVaultRoot = root;
 }
 
 ensureVaultStructure();
@@ -149,6 +168,7 @@ export function writeNote(relPath, content) {
   const abs = resolveSafeNotePath(cleanRel);
   fs.mkdirSync(path.dirname(abs), { recursive: true });
   fs.writeFileSync(abs, content ?? '', 'utf8');
+  invalidateMemoryCache();
   broadcastEvent('memory_updated', { path: cleanRel });
   return readNote(cleanRel);
 }
@@ -158,6 +178,7 @@ export function deleteNote(relPath) {
   const abs = resolveSafeNotePath(relPath);
   if (fs.existsSync(abs)) {
     fs.unlinkSync(abs);
+    invalidateMemoryCache();
     broadcastEvent('memory_updated', { path: relPath, deleted: true });
   }
   return { ok: true };
@@ -189,59 +210,90 @@ export function searchNotes(query) {
 export function buildContext(query = '') {
   ensureVaultStructure();
   const root = path.resolve(getVaultRoot());
-  const sections = [];
+  const dateStr = getDateStr(0);
 
-  const readTailSafe = (rel, maxLen) => {
-    const p = path.join(root, rel);
-    if (!fs.existsSync(p)) return '';
-    const txt = fs.readFileSync(p, 'utf8').trim();
-    return txt.length > maxLen ? txt.slice(-maxLen) : txt;
-  };
+  let baseContext = '';
+  let knowledgeFiles = contextCache.knowledgeFiles;
 
-  const readHeadSafe = (rel, maxLen) => {
-    const p = path.join(root, rel);
-    if (!fs.existsSync(p)) return '';
-    const txt = fs.readFileSync(p, 'utf8').trim();
-    return txt.length > maxLen ? txt.slice(0, maxLen) : txt;
-  };
+  if (
+    contextCache.vaultRoot === root &&
+    contextCache.dateStr === dateStr &&
+    typeof contextCache.baseContext === 'string'
+  ) {
+    baseContext = contextCache.baseContext;
+  } else {
+    const sections = [];
 
-  const profile = readTailSafe('Profile/User-Profile.md', 800);
-  if (profile) sections.push(`### User Profile\n${profile}`);
+    const readTailSafe = (rel, maxLen) => {
+      const p = path.join(root, rel);
+      if (!fs.existsSync(p)) return '';
+      const txt = fs.readFileSync(p, 'utf8').trim();
+      return txt.length > maxLen ? txt.slice(-maxLen) : txt;
+    };
 
-  const facts = readTailSafe('Memory/Facts.md', 1200);
-  if (facts) sections.push(`### Known Facts & Preferences\n${facts}`);
+    const readHeadSafe = (rel, maxLen) => {
+      const p = path.join(root, rel);
+      if (!fs.existsSync(p)) return '';
+      const txt = fs.readFileSync(p, 'utf8').trim();
+      return txt.length > maxLen ? txt.slice(0, maxLen) : txt;
+    };
 
-  const convoDigest = readHeadSafe('Memory/Conversation-Memory.md', 1100);
-  if (convoDigest) sections.push(`### Recent Conversation Memory\n${convoDigest}`);
+    const profile = readTailSafe('Profile/User-Profile.md', 800);
+    if (profile) sections.push(`### User Profile\n${profile}`);
 
-  const todayRel = `Daily/${getDateStr(0)}.md`;
-  const todayLog = readTailSafe(todayRel, 750);
-  if (todayLog) sections.push(`### Today's Log (${getDateStr(0)})\n${todayLog}`);
+    const facts = readTailSafe('Memory/Facts.md', 1200);
+    if (facts) sections.push(`### Known Facts & Preferences\n${facts}`);
 
-  const tasks = readTailSafe('Tasks/Tasks.md', 500);
-  if (tasks) sections.push(`### Active Tasks\n${tasks}`);
+    const convoDigest = readHeadSafe('Memory/Conversation-Memory.md', 1100);
+    if (convoDigest) sections.push(`### Recent Conversation Memory\n${convoDigest}`);
 
-  // Keyword match against Knowledge/ notes
+    const todayRel = `Daily/${dateStr}.md`;
+    const todayLog = readTailSafe(todayRel, 750);
+    if (todayLog) sections.push(`### Today's Log (${dateStr})\n${todayLog}`);
+
+    const tasks = readTailSafe('Tasks/Tasks.md', 500);
+    if (tasks) sections.push(`### Active Tasks\n${tasks}`);
+
+    baseContext = sections.join('\n\n');
+
+    const knowledgeDir = path.join(root, 'Knowledge');
+    knowledgeFiles = [];
+    if (fs.existsSync(knowledgeDir)) {
+      const files = fs.readdirSync(knowledgeDir).filter((f) => f.endsWith('.md')).slice(0, 12);
+      for (const f of files) {
+        const text = fs.readFileSync(path.join(knowledgeDir, f), 'utf8');
+        knowledgeFiles.push({
+          file: f,
+          lower: `${f} ${text}`.toLowerCase(),
+          preview: text.slice(0, 500),
+        });
+      }
+    }
+
+    contextCache = {
+      vaultRoot: root,
+      dateStr,
+      baseContext,
+      knowledgeFiles,
+    };
+  }
+
+  let combined = baseContext;
   const words = (query || '')
     .toLowerCase()
     .split(/[^a-z0-9]+/)
     .filter((w) => w.length >= 4);
-  if (words.length > 0) {
-    const knowledgeDir = path.join(root, 'Knowledge');
-    if (fs.existsSync(knowledgeDir)) {
-      const files = fs.readdirSync(knowledgeDir).filter((f) => f.endsWith('.md'));
-      for (const f of files.slice(0, 12)) {
-        const text = fs.readFileSync(path.join(knowledgeDir, f), 'utf8');
-        const lower = (f + ' ' + text).toLowerCase();
-        if (words.some((w) => lower.includes(w))) {
-          sections.push(`### Knowledge: ${f}\n${text.slice(0, 500)}`);
-          break;
-        }
+  if (words.length > 0 && Array.isArray(knowledgeFiles)) {
+    for (const k of knowledgeFiles) {
+      if (words.some((w) => k.lower.includes(w))) {
+        combined = combined
+          ? `${combined}\n\n### Knowledge: ${k.file}\n${k.preview}`
+          : `### Knowledge: ${k.file}\n${k.preview}`;
+        break;
       }
     }
   }
 
-  const combined = sections.join('\n\n');
   return combined.slice(0, 4200);
 }
 
@@ -331,6 +383,7 @@ export function recordImmediateTurn(userText, assistantText, meta = {}) {
     }
     appendDailyLog('Interaction', dailyLines.join('\n'));
     updateConversationDigest(userClean, assistantClean || 'Acknowledged.', meta);
+    invalidateMemoryCache();
 
     broadcastEvent('memory_updated', {
       immediate: true,
@@ -407,6 +460,7 @@ JARVIS: ${assistantClean.slice(0, 1200)}`;
     }
 
     if (changed) {
+      invalidateMemoryCache();
       broadcastEvent('memory_updated', { factsAdded: parsed.facts?.length || 0 });
     }
     return true;
@@ -476,5 +530,6 @@ export function syncTasksToVault(tasks = [], schedules = []) {
 
   lines.push('');
   fs.writeFileSync(path.join(root, 'Tasks', 'Tasks.md'), lines.join('\n'), 'utf8');
+  invalidateMemoryCache();
   broadcastEvent('memory_updated', { path: 'Tasks/Tasks.md' });
 }
