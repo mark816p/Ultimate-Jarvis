@@ -1,5 +1,6 @@
-import { ENV, JARVIS_SYSTEM_PROMPT, getSettings } from './config.js';
-import * as omnirouteManager from './omnirouteManager.js';
+import crypto from 'node:crypto';
+import { ENV, JARVIS_SYSTEM_PROMPT, getSettings, saveSettings } from './config.js';
+import { broadcastEvent } from './events.js';
 import * as obsidianMemory from './obsidianMemory.js';
 import * as telemetry from './telemetry.js';
 import * as mcpManager from './mcpManager.js';
@@ -8,7 +9,18 @@ import * as nativeTools from './nativeTools.js';
 import * as activeTasksManager from './activeTasksManager.js';
 
 let geminiModelsCache = { data: null, fetchedAt: 0 };
-const GEMINI_CACHE_TTL_MS = 5 * 60 * 1000;
+let opencodeModelsCache = { data: null, fetchedAt: 0 };
+let opencodeProbeInFlight = null;
+const MODEL_CACHE_TTL_MS = 5 * 60 * 1000;
+
+const opencodeProbeState = {
+  status: ENV.OPENCODE_API_KEY ? 'probing' : 'unconfigured',
+  baseUrl: ENV.OPENCODE_BASE_URL,
+  testedCount: 0,
+  availableCount: 0,
+  lastError: null,
+  probedAt: 0,
+};
 
 const FALLBACK_GEMINI_MODELS = [
   { id: 'gemini-flash-lite-latest', name: 'Gemini Flash-Lite Latest', provider: 'gemini' },
@@ -18,6 +30,14 @@ const FALLBACK_GEMINI_MODELS = [
   { id: 'gemma-4-31b-it', name: 'Gemma 4 31B IT', provider: 'gemini' },
 ];
 
+export function getOpencodeStatus() {
+  return {
+    ...opencodeProbeState,
+    baseUrl: ENV.OPENCODE_BASE_URL,
+    modelCount: opencodeModelsCache.data?.length || 0,
+  };
+}
+
 /**
  * Fetch available chat-capable models from Gemini API (5-minute cache unless forceRefresh=true).
  */
@@ -26,7 +46,7 @@ export async function fetchGeminiModels(forceRefresh = false) {
   if (
     !forceRefresh &&
     geminiModelsCache.data &&
-    Date.now() - geminiModelsCache.fetchedAt < GEMINI_CACHE_TTL_MS
+    Date.now() - geminiModelsCache.fetchedAt < MODEL_CACHE_TTL_MS
   ) {
     return geminiModelsCache.data;
   }
@@ -64,88 +84,189 @@ export async function fetchGeminiModels(forceRefresh = false) {
   }
 }
 
-/**
- * Fetch all active models from OmniRoute `/v1/models`, grouped with Antigravity CLI (`agy/*`) first.
- */
-export async function fetchOmnirouteModels() {
-  const status = await omnirouteManager.refreshStatus();
-  if (status.status !== 'running') {
-    return [];
-  }
+async function probeOpencodeModel(modelId) {
   try {
-    const res = await fetch(`${ENV.OMNIROUTE_URL}/v1/models`, {
+    const res = await fetch(`${ENV.OPENCODE_BASE_URL}/chat/completions`, {
+      method: 'POST',
       headers: {
-        Authorization: `Bearer ${ENV.OMNIROUTE_API_KEY}`,
+        Authorization: `Bearer ${ENV.OPENCODE_API_KEY}`,
+        'Content-Type': 'application/json',
+        'x-opencode-session': 'jarvis-probe',
+        'x-opencode-request': `probe-${crypto.randomUUID()}`,
       },
-      signal: AbortSignal.timeout(15000),
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    const all = Array.isArray(data.data) ? data.data : [];
-
-    const active = all.filter((m) => {
-      const id = String(m.id || '');
-      return id && !id.includes('-disabled');
+      body: JSON.stringify({
+        model: modelId,
+        messages: [{ role: 'user', content: 'hi' }],
+        max_tokens: 1,
+      }),
+      signal: AbortSignal.timeout(8000),
     });
 
-    const classifyGroup = (id) => {
-      if (id.startsWith('agy/') || id.startsWith('no-think/agy/') || id.startsWith('antigravity/')) {
-        return { group: 'Antigravity CLI (agy)', order: 0 };
-      }
-      if (!id.includes('/') || id.startsWith('auto/')) {
-        return { group: 'OmniRoute Combos & Auto', order: 1 };
-      }
-      return { group: 'Other OmniRoute Providers', order: 2 };
-    };
+    if (res.status === 200) {
+      return { ok: true };
+    }
 
-    return active
-      .map((m) => {
-        const id = String(m.id);
-        const { group, order } = classifyGroup(id);
-        const cleanName = id
-          .replace(/^no-think\/agy\//, '[no-think] ')
-          .replace(/^agy\//, '')
-          .replace(/^antigravity\//, '');
-        return {
-          id,
-          name: cleanName,
-          group,
-          order,
-          provider: 'omniroute',
-        };
-      })
-      .sort((a, b) => (a.order !== b.order ? a.order - b.order : a.id.localeCompare(b.id)));
+    const errText = await res.text();
+    let reason = `HTTP ${res.status}`;
+    try {
+      const parsed = JSON.parse(errText);
+      const errObj = parsed?.error || parsed;
+      reason = errObj?.message || errObj?.type || reason;
+    } catch {
+      if (errText) reason = errText.slice(0, 140);
+    }
+    return { ok: false, status: res.status, reason };
   } catch (err) {
-    console.warn('[LLM] Failed fetching OmniRoute models:', err.message);
+    return { ok: false, status: 0, reason: err.message };
+  }
+}
+
+/**
+ * Fetch OpenCode Free candidate models, probe each for live availability (HTTP 200),
+ * and cache ONLY the models that actually work.
+ */
+export async function fetchOpencodeModels(forceRefresh = false) {
+  if (!ENV.OPENCODE_API_KEY) {
+    opencodeProbeState.status = 'unconfigured';
+    opencodeProbeState.testedCount = 0;
+    opencodeProbeState.availableCount = 0;
+    opencodeProbeState.lastError = 'OPENCODE_API_KEY is not configured';
+    opencodeModelsCache = { data: [], fetchedAt: Date.now() };
+    broadcastEvent('opencode_status', getOpencodeStatus());
     return [];
   }
+
+  if (
+    !forceRefresh &&
+    opencodeModelsCache.data !== null &&
+    Date.now() - opencodeModelsCache.fetchedAt < MODEL_CACHE_TTL_MS
+  ) {
+    return opencodeModelsCache.data;
+  }
+
+  if (opencodeProbeInFlight && !forceRefresh) {
+    return await opencodeProbeInFlight;
+  }
+
+  const runProbe = async () => {
+    opencodeProbeState.status = 'probing';
+    opencodeProbeState.lastError = null;
+    broadcastEvent('opencode_status', getOpencodeStatus());
+
+    try {
+      const res = await fetch(`${ENV.OPENCODE_BASE_URL}/models`, {
+        headers: {
+          Authorization: `Bearer ${ENV.OPENCODE_API_KEY}`,
+        },
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const all = Array.isArray(data.data) ? data.data : [];
+
+      const candidates = all.filter((m) => {
+        const id = String(m.id || '');
+        if (!id || /embedding/i.test(id)) return false;
+        if (m.type && m.type !== 'chat') return false;
+        const isZeroCost =
+          m.cost?.text?.input?.price === 0 && m.cost?.text?.output?.price === 0;
+        return isZeroCost || id.endsWith('-free');
+      });
+
+      const availableModels = [];
+      let firstFailureReason = null;
+      const BATCH_SIZE = 5;
+
+      for (let i = 0; i < candidates.length; i += BATCH_SIZE) {
+        const batch = candidates.slice(i, i + BATCH_SIZE);
+        const results = await Promise.all(
+          batch.map(async (m) => ({ model: m, probe: await probeOpencodeModel(String(m.id)) }))
+        );
+        for (const { model: m, probe } of results) {
+          if (probe.ok) {
+            const id = String(m.id);
+            availableModels.push({
+              id,
+              name: m.name || id,
+              group: 'OpenCode Free (Verified)',
+              order: 0,
+              provider: 'opencode',
+            });
+          } else if (!firstFailureReason && probe.reason) {
+            firstFailureReason = probe.reason;
+          }
+        }
+      }
+
+      availableModels.sort((a, b) => a.id.localeCompare(b.id));
+      opencodeModelsCache = { data: availableModels, fetchedAt: Date.now() };
+      opencodeProbeState.testedCount = candidates.length;
+      opencodeProbeState.availableCount = availableModels.length;
+      opencodeProbeState.status = availableModels.length > 0 ? 'ready' : 'unavailable';
+      opencodeProbeState.lastError =
+        availableModels.length > 0 ? null : firstFailureReason || 'No OpenCode free models available';
+      opencodeProbeState.probedAt = Date.now();
+
+      if (availableModels.length > 0) {
+        const currentSettings = getSettings();
+        if (!availableModels.some((m) => m.id === currentSettings.opencodeModel)) {
+          saveSettings({ opencodeModel: availableModels[0].id });
+        }
+      }
+
+      console.log(
+        `[OpenCode] Probed ${candidates.length} free models -> ${availableModels.length} available.${
+          availableModels.length === 0 && opencodeProbeState.lastError
+            ? ` (${opencodeProbeState.lastError})`
+            : ''
+        }`
+      );
+      broadcastEvent('opencode_status', getOpencodeStatus());
+      return availableModels;
+    } catch (err) {
+      console.warn('[LLM] Failed probing OpenCode models:', err.message);
+      opencodeModelsCache = { data: [], fetchedAt: Date.now() };
+      opencodeProbeState.testedCount = 0;
+      opencodeProbeState.availableCount = 0;
+      opencodeProbeState.status = 'unavailable';
+      opencodeProbeState.lastError = err.message;
+      opencodeProbeState.probedAt = Date.now();
+      broadcastEvent('opencode_status', getOpencodeStatus());
+      return [];
+    } finally {
+      opencodeProbeInFlight = null;
+    }
+  };
+
+  opencodeProbeInFlight = runProbe();
+  return await opencodeProbeInFlight;
 }
 
 const HEAVY_KEYWORDS =
   /\b(code|debug|refactor|architect|design|analyze|analyse|compare|strategy|plan|write a|implement|script|program|sql|algorithm|explain in detail|summarize|review|audit|build|create)\b/i;
 
 /**
- * Decide whether a query is a small task (Gemini API) or heavy task (OmniRoute).
+ * Decide whether a query is a small task (Gemini API) or heavy task (OpenCode).
  */
 export function routeModel(userMessage, settings) {
   const mode = settings.provider || 'auto';
   if (mode === 'gemini') {
     return { provider: 'gemini', model: settings.geminiModel || 'gemini-flash-lite-latest' };
   }
-  if (mode === 'omniroute') {
+  if (mode === 'opencode') {
     return {
-      provider: 'omniroute',
-      model: settings.omnirouteModel || 'agy/gemini-3-flash',
+      provider: 'opencode',
+      model: settings.opencodeModel || 'mimo-v2.6-flash-free',
     };
   }
 
-  // Auto mode: short/simple -> Gemini API; heavy/complex -> OmniRoute
+  // Auto mode: short/simple -> Gemini API; heavy/complex -> OpenCode
   const text = (userMessage || '').trim();
   const isHeavy = text.length > 180 || HEAVY_KEYWORDS.test(text) || text.includes('\n');
   if (isHeavy) {
     return {
-      provider: 'omniroute',
-      model: settings.omnirouteModel || 'agy/gemini-3-flash',
+      provider: 'opencode',
+      model: settings.opencodeModel || 'mimo-v2.6-flash-free',
     };
   }
   return { provider: 'gemini', model: settings.geminiModel || 'gemini-flash-lite-latest' };
@@ -379,8 +500,11 @@ async function callGemini({ model, systemInstruction, messages, mcpTools = [] })
   throw lastErr || new Error('Gemini API request failed');
 }
 
-async function callOmniroute({ model, systemInstruction, messages, mcpTools = [] }) {
-  const targetModel = model || 'agy/gemini-3-flash';
+async function callOpencode({ model, systemInstruction, messages, mcpTools = [] }) {
+  if (!ENV.OPENCODE_API_KEY) {
+    throw new Error('OPENCODE_API_KEY is not configured');
+  }
+  const targetModel = model || 'mimo-v2.6-flash-free';
   const toolMap = new Map(mcpTools.map((t) => [t.fnName, t]));
   const openAiTools =
     mcpTools.length > 0
@@ -413,11 +537,13 @@ async function callOmniroute({ model, systemInstruction, messages, mcpTools = []
       payload.tool_choice = 'auto';
     }
 
-    const res = await fetch(`${ENV.OMNIROUTE_URL}/v1/chat/completions`, {
+    const res = await fetch(`${ENV.OPENCODE_BASE_URL}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${ENV.OMNIROUTE_API_KEY}`,
+        Authorization: `Bearer ${ENV.OPENCODE_API_KEY}`,
+        'x-opencode-session': 'jarvis-session',
+        'x-opencode-request': `jarvis-${crypto.randomUUID()}`,
       },
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(90000),
@@ -425,7 +551,7 @@ async function callOmniroute({ model, systemInstruction, messages, mcpTools = []
 
     if (!res.ok) {
       const errText = await res.text();
-      throw new Error(`OmniRoute ${res.status}: ${errText.slice(0, 240)}`);
+      throw new Error(`OpenCode ${res.status}: ${errText.slice(0, 240)}`);
     }
 
     const data = await res.json();
@@ -514,12 +640,12 @@ export async function chat({
   const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
 
   let chosen = routeModel(lastUserMsg, settings);
-  if (overrideProvider && ['gemini', 'omniroute'].includes(overrideProvider)) {
+  if (overrideProvider && ['gemini', 'opencode'].includes(overrideProvider)) {
     chosen = {
       provider: overrideProvider,
       model:
         overrideModel ||
-        (overrideProvider === 'gemini' ? settings.geminiModel : settings.omnirouteModel),
+        (overrideProvider === 'gemini' ? settings.geminiModel : settings.opencodeModel),
     };
   } else if (overrideModel) {
     chosen.model = overrideModel;
@@ -540,12 +666,8 @@ export async function chat({
   let fallbackNotice = null;
 
   try {
-    if (chosen.provider === 'omniroute') {
-      const status = await omnirouteManager.refreshStatus();
-      if (status.status !== 'running') {
-        throw new Error(`OmniRoute is currently ${status.status}`);
-      }
-      result = await callOmniroute({
+    if (chosen.provider === 'opencode') {
+      result = await callOpencode({
         model: chosen.model,
         systemInstruction,
         messages,
@@ -560,10 +682,10 @@ export async function chat({
       });
     }
   } catch (primaryErr) {
-    if (chosen.provider === 'omniroute') {
-      console.warn(`[LLM] OmniRoute failed (${primaryErr.message}); falling back to Gemini API`);
+    if (chosen.provider === 'opencode') {
+      console.warn(`[LLM] OpenCode failed (${primaryErr.message}); falling back to Gemini API`);
       actualProvider = 'gemini';
-      fallbackNotice = `OmniRoute (${chosen.model}) unavailable — handled via Gemini fallback.`;
+      fallbackNotice = `OpenCode (${chosen.model}) unavailable — handled via Gemini fallback.`;
       result = await callGemini({
         model: settings.geminiModel || 'gemini-flash-lite-latest',
         systemInstruction,

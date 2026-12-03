@@ -13,17 +13,25 @@ import { useVoiceEngine } from './hooks/useVoiceEngine';
 export default function App() {
   const [activeTab, setActiveTab] = useState('hud');
   const [telemetry, setTelemetry] = useState({ cpu: 0, ram: 0, netKbps: 0 });
-  const [omnirouteStatus, setOmnirouteStatus] = useState({ status: 'starting' });
+  const [opencodeStatus, setOpencodeStatus] = useState({ status: 'ready' });
+  const [wakeStatus, setWakeStatus] = useState({
+    enabled: true,
+    state: 'stopped',
+    device: '',
+    rollingTranscript: [],
+    followUpActive: false,
+  });
   const [settings, setSettings] = useState({
     provider: 'auto',
-    omnirouteModel: 'agy/gemini-3-flash',
+    opencodeModel: 'mimo-v2.6-flash-free',
     geminiModel: 'gemini-flash-lite-latest',
     voiceId: 'onwK4e9ZLuTAKqWW03F9',
     voiceAutoSpeak: true,
     voiceSpeed: 1.06,
     voicePreset: 'natural',
+    wakeWordEnabled: true,
   });
-  const [models, setModels] = useState({ gemini: [], omniroute: [] });
+  const [models, setModels] = useState({ gemini: [], opencode: [] });
   const [voices, setVoices] = useState([]);
   const [messages, setMessages] = useState([]);
   const [sending, setSending] = useState(false);
@@ -50,8 +58,8 @@ export default function App() {
       const res = await fetch(forceRefresh ? '/api/models?refresh=1' : '/api/models');
       if (res.ok) {
         const data = await res.json();
-        setModels({ gemini: data.gemini || [], omniroute: data.omniroute || [] });
-        if (data.omnirouteStatus) setOmnirouteStatus(data.omnirouteStatus);
+        setModels({ gemini: data.gemini || [], opencode: data.opencode || [] });
+        if (data.opencodeStatus) setOpencodeStatus(data.opencodeStatus);
         if (data.voices) setVoices(data.voices);
       }
     } finally {
@@ -59,11 +67,22 @@ export default function App() {
     }
   }, []);
 
+  const loadChatHistory = useCallback(async () => {
+    try {
+      const res = await fetch('/api/chat/history');
+      if (res.ok) {
+        const hd = await res.json();
+        setMessages(hd.messages || []);
+      }
+    } catch {}
+  }, []);
+
   const loadInitial = useCallback(async () => {
-    const [sRes, hRes, tRes] = await Promise.all([
+    const [sRes, hRes, tRes, wRes] = await Promise.all([
       fetch('/api/settings'),
       fetch('/api/chat/history'),
       fetch('/api/telemetry'),
+      fetch('/api/wake/status'),
     ]);
     if (sRes.ok) {
       const sd = await sRes.json();
@@ -77,7 +96,12 @@ export default function App() {
     if (tRes.ok) {
       const td = await tRes.json();
       if (td.system) setTelemetry(td.system);
-      if (td.omniroute) setOmnirouteStatus(td.omniroute);
+      if (td.opencode) setOpencodeStatus(td.opencode);
+      if (td.wake) setWakeStatus(td.wake);
+    }
+    if (wRes.ok) {
+      const wd = await wRes.json();
+      setWakeStatus(wd);
     }
     loadActiveTasks();
     loadModels(false);
@@ -93,21 +117,39 @@ export default function App() {
         if (res.ok) {
           const data = await res.json();
           if (data.system) setTelemetry(data.system);
-          if (data.omniroute) setOmnirouteStatus(data.omniroute);
+          if (data.opencode) setOpencodeStatus(data.opencode);
+          if (data.wake) setWakeStatus(data.wake);
         }
       } catch {}
     }, 3000);
 
-    // Server-Sent Events for OmniRoute readiness, scheduled task completion, and Obsidian memory updates
+    // Server-Sent Events for OpenCode readiness, Wake Word, scheduled tasks, and Obsidian memory
     const es = new EventSource('/api/events');
-    es.addEventListener('omniroute_status', (e) => {
+    es.addEventListener('opencode_status', (e) => {
       try {
         const status = JSON.parse(e.data);
-        setOmnirouteStatus(status);
-        if (status.status === 'running') {
-          loadModels();
+        setOpencodeStatus(status);
+        if (status.status === 'ready' || status.status === 'unavailable') {
+          loadModels(false);
         }
       } catch {}
+    });
+    es.addEventListener('wake_status', (e) => {
+      try {
+        const ws = JSON.parse(e.data);
+        setWakeStatus((prev) => ({ ...prev, ...ws }));
+      } catch {}
+    });
+    es.addEventListener('wake_transcript', (e) => {
+      try {
+        const payload = JSON.parse(e.data);
+        if (Array.isArray(payload.rollingTranscript)) {
+          setWakeStatus((prev) => ({ ...prev, rollingTranscript: payload.rollingTranscript }));
+        }
+      } catch {}
+    });
+    es.addEventListener('chat_updated', () => {
+      loadChatHistory();
     });
     es.addEventListener('schedule_ran', () => {
       setScheduleTick((n) => n + 1);
@@ -140,7 +182,36 @@ export default function App() {
       clearInterval(tId);
       es.close();
     };
-  }, [loadActiveTasks, loadInitial, loadModels]);
+  }, [loadActiveTasks, loadChatHistory, loadInitial, loadModels]);
+
+  const handleToggleWake = useCallback(async () => {
+    const res = await fetch('/api/wake/toggle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: !wakeStatus.enabled }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.wake) setWakeStatus(data.wake);
+      if (data.settings) setSettings(data.settings);
+    }
+  }, [wakeStatus.enabled]);
+
+  const handleStopWakeSpeaking = useCallback(async () => {
+    const res = await fetch('/api/wake/stop-speaking', { method: 'POST' });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.wake) setWakeStatus(data.wake);
+    }
+  }, []);
+
+  const handleClearWakeTranscript = useCallback(async () => {
+    const res = await fetch('/api/wake/clear-transcript', { method: 'POST' });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.wake) setWakeStatus(data.wake);
+    }
+  }, []);
 
   const handleUpdateSettings = useCallback(async (patch) => {
     setSettings((prev) => ({ ...prev, ...patch }));
@@ -271,7 +342,8 @@ export default function App() {
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         voiceState={voiceState}
-        omnirouteStatus={omnirouteStatus}
+        opencodeStatus={opencodeStatus}
+        wakeStatus={wakeStatus}
         runningTasksCount={runningTasksCount}
         onShutdown={handleShutdown}
       />
@@ -292,7 +364,9 @@ export default function App() {
             audioLevel={audioLevel}
             onToggleMic={startListening}
             onOpenChat={() => setActiveTab('chat')}
-            omnirouteStatus={omnirouteStatus}
+            opencodeStatus={opencodeStatus}
+            wakeStatus={wakeStatus}
+            onToggleWake={handleToggleWake}
           />
         )}
 
@@ -305,7 +379,11 @@ export default function App() {
             settings={settings}
             models={models}
             voices={voices}
-            omnirouteStatus={omnirouteStatus}
+            opencodeStatus={opencodeStatus}
+            wakeStatus={wakeStatus}
+            onToggleWake={handleToggleWake}
+            onStopWakeSpeaking={handleStopWakeSpeaking}
+            onClearWakeTranscript={handleClearWakeTranscript}
             onUpdateSettings={handleUpdateSettings}
             onRefreshModels={() => loadModels(true)}
             refreshingModels={refreshingModels}
@@ -332,7 +410,8 @@ export default function App() {
         telemetry={telemetry}
         waveformBars={waveformBars}
         voiceState={voiceState}
-        omnirouteStatus={omnirouteStatus}
+        opencodeStatus={opencodeStatus}
+        wakeStatus={wakeStatus}
       />
     </div>
   );

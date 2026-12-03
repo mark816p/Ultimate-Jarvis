@@ -66,10 +66,10 @@ export default function StatisticsPage() {
   }
 
   const gemReq = stats?.byProvider?.gemini?.requests || 0;
-  const omniReq = stats?.byProvider?.omniroute?.requests || 0;
-  const totalProv = Math.max(1, gemReq + omniReq);
+  const opencodeReq = stats?.byProvider?.opencode?.requests || 0;
+  const totalProv = Math.max(1, gemReq + opencodeReq);
   const gemPct = Math.round((gemReq / totalProv) * 100);
-  const omniPct = Math.round((omniReq / totalProv) * 100);
+  const opencodePct = Math.round((opencodeReq / totalProv) * 100);
 
   const timeline = stats?.timeline || [];
   const maxHourReq = Math.max(1, ...timeline.map((b) => b.requests));
@@ -146,15 +146,15 @@ export default function StatisticsPage() {
           <div className="space-y-3">
             <div>
               <div className="flex justify-between text-xs font-mono-hud mb-1">
-                <span className="text-[#9de8ff]">OMNIROUTE (ANTIGRAVITY CLI)</span>
+                <span className="text-[#9de8ff]">OPENCODE (HEAVY / CLOUD)</span>
                 <span className="text-[#6ce5ff]">
-                  {omniReq} req ({omniPct}%)
+                  {opencodeReq} req ({opencodePct}%)
                 </span>
               </div>
               <div className="h-2.5 rounded-full bg-[#02121b] border border-[#5ce1ff]/20 overflow-hidden">
                 <div
                   className="h-full bg-gradient-to-r from-[#00a8e8] to-[#7ae9ff]"
-                  style={{ width: `${omniPct}%` }}
+                  style={{ width: `${opencodePct}%` }}
                 />
               </div>
             </div>

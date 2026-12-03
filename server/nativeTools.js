@@ -5,7 +5,7 @@ import * as activeTasksManager from './activeTasksManager.js';
 import { getSettings } from './config.js';
 
 /**
- * Native J.A.R.V.I.S. capabilities exposed alongside MCP tools to both Gemini and OmniRoute models.
+ * Native J.A.R.V.I.S. capabilities exposed alongside MCP tools to both Gemini and OpenCode models.
  */
 export function getNativeTools(dispatchAiTaskFn) {
   return [
@@ -133,7 +133,7 @@ export function getNativeTools(dispatchAiTaskFn) {
       serverName: 'Claude Code',
       toolName: 'claude_code',
       description:
-        'Run a coding, debugging, refactoring, or repository task using Claude Code routed through OmniRoute with the active selected OmniRoute model. Set background=true to run concurrently while continuing other work.',
+        'Run a coding, debugging, refactoring, or repository task using Claude Code routed through OpenCode with the active selected OpenCode model. Set background=true to run concurrently while continuing other work.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -211,7 +211,7 @@ export async function executeNativeTool(fnName, args = {}, dispatchAiTaskFn) {
         title: args.title,
         prompt: args.prompt,
         cwd: args.cwd,
-        model: getSettings().omnirouteModel,
+        model: getSettings().opencodeModel,
         waitForCompletion: wait,
       });
       return {

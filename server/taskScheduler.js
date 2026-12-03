@@ -144,7 +144,7 @@ export function createSchedule({
     dailyTime: String(dailyTime || '09:00'),
     runAt: runAt || null,
     enabled: Boolean(enabled),
-    provider: ['auto', 'gemini', 'omniroute'].includes(provider) ? provider : 'auto',
+    provider: ['auto', 'gemini', 'opencode'].includes(provider) ? provider : 'auto',
     lastRunAt: null,
     nextRunAt: null,
     lastResult: null,

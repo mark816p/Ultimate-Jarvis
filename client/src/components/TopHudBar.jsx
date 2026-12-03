@@ -15,7 +15,8 @@ export default function TopHudBar({
   activeTab,
   onSelectTab,
   voiceState,
-  omnirouteStatus,
+  opencodeStatus,
+  wakeStatus,
   runningTasksCount = 0,
   onShutdown,
 }) {
@@ -41,7 +42,10 @@ export default function TopHudBar({
   else if (voiceState === 'transcribing') statusLabel = 'TRANSCRIBING AUDIO';
   else if (voiceState === 'processing') statusLabel = 'PROCESSING QUERY';
   else if (voiceState === 'speaking') statusLabel = 'VOICE ACTIVE';
-  else if (omnirouteStatus?.status === 'starting') statusLabel = 'OMNIROUTE WARMING';
+  else if (wakeStatus?.state === 'speaking') statusLabel = 'WAKE VOICE ACTIVE';
+  else if (wakeStatus?.state === 'thinking') statusLabel = 'WAKE PROCESSING';
+  else if (wakeStatus?.state === 'transcribing') statusLabel = 'WAKE TRANSCRIBING';
+  else if (opencodeStatus?.status === 'unconfigured') statusLabel = 'OPENCODE STANDBY';
 
   return (
     <header className="relative z-20 w-full px-3 sm:px-6 pt-3 pb-1 select-none">
@@ -125,7 +129,7 @@ export default function TopHudBar({
             <span className="mx-0.5 h-3 w-px bg-[#5ce1ff]/20 shrink-0" />
             <button
               onClick={onShutdown}
-              title="Power down J.A.R.V.I.S. (stops OmniRoute if started by J.A.R.V.I.S.)"
+              title="Power down J.A.R.V.I.S."
               className="p-1 text-[#7ab8cc]/70 hover:text-rose-400 transition-colors cursor-pointer shrink-0"
             >
               <Power className="w-3.5 h-3.5" />

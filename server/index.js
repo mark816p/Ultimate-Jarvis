@@ -10,8 +10,7 @@ import {
   getSettings,
   saveSettings,
 } from './config.js';
-import { registerSseClient } from './events.js';
-import * as omnirouteManager from './omnirouteManager.js';
+import { registerSseClient, broadcastEvent } from './events.js';
 import * as llmService from './llmService.js';
 import * as ttsService from './ttsService.js';
 import * as sttService from './sttService.js';
@@ -24,6 +23,7 @@ import * as activeTasksManager from './activeTasksManager.js';
 import * as appControl from './appControlService.js';
 import * as browserControl from './browserControlService.js';
 import * as claudeCodeService from './claudeCodeService.js';
+import * as wakeWordService from './wakeWordService.js';
 
 const app = express();
 app.use(cors());
@@ -43,13 +43,43 @@ function writeChatHistory(items) {
   fs.writeFileSync(CHAT_HISTORY_FILE, JSON.stringify(items.slice(-80), null, 2), 'utf8');
 }
 
+function appendChatExchange(userText, result, source = 'chat') {
+  const history = readChatHistory();
+  const now = Date.now();
+  if (userText) {
+    history.push({
+      id: `${now}-u`,
+      role: 'user',
+      content: userText,
+      source,
+      timestamp: new Date(now).toISOString(),
+    });
+  }
+  history.push({
+    id: `${now}-a`,
+    role: 'assistant',
+    content: result.reply,
+    provider: result.provider,
+    model: result.model,
+    latencyMs: result.latencyMs,
+    tokens: result.tokens,
+    fallbackNotice: result.fallbackNotice || null,
+    activeSkills: result.activeSkills || [],
+    toolCalls: result.toolCalls || [],
+    source,
+    timestamp: new Date(now).toISOString(),
+  });
+  writeChatHistory(history);
+  broadcastEvent('chat_updated', { source, count: history.length });
+}
+
 // --- Telemetry & Events ---
 
-app.get('/api/telemetry', async (_req, res) => {
-  const omniStatus = await omnirouteManager.refreshStatus();
+app.get('/api/telemetry', (_req, res) => {
   res.json({
     system: telemetry.getLiveSystemMetrics(),
-    omniroute: omniStatus,
+    opencode: llmService.getOpencodeStatus(),
+    wake: wakeWordService.getStatus(),
     settings: getSettings(),
   });
 });
@@ -59,7 +89,8 @@ app.get('/api/events', (req, res) => {
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
   res.flushHeaders?.();
-  res.write(`event: omniroute_status\ndata: ${JSON.stringify(omnirouteManager.getStatus())}\n\n`);
+  res.write(`event: opencode_status\ndata: ${JSON.stringify(llmService.getOpencodeStatus())}\n\n`);
+  res.write(`event: wake_status\ndata: ${JSON.stringify(wakeWordService.getStatus())}\n\n`);
   registerSseClient(res);
 });
 
@@ -67,14 +98,16 @@ app.get('/api/events', (req, res) => {
 
 app.get('/api/models', async (req, res) => {
   const forceRefresh = req.query.refresh === '1';
-  const [gemini, omniroute] = await Promise.all([
+  const [gemini, opencode] = await Promise.all([
     llmService.fetchGeminiModels(forceRefresh),
-    llmService.fetchOmnirouteModels(),
+    llmService.fetchOpencodeModels(forceRefresh),
   ]);
+  const opencodeStatus = llmService.getOpencodeStatus();
+  broadcastEvent('opencode_status', opencodeStatus);
   res.json({
     gemini,
-    omniroute,
-    omnirouteStatus: omnirouteManager.getStatus(),
+    opencode,
+    opencodeStatus,
     voices: JARVIS_VOICES,
   });
 });
@@ -83,8 +116,19 @@ app.get('/api/settings', (_req, res) => {
   res.json({ settings: getSettings(), voices: JARVIS_VOICES });
 });
 
-app.put('/api/settings', (req, res) => {
-  const updated = saveSettings(req.body || {});
+app.put('/api/settings', async (req, res) => {
+  const body = req.body || {};
+  const updated = saveSettings(body);
+  if (
+    'wakeWordEnabled' in body ||
+    'wakeAudioDevice' in body ||
+    'wakeSensitivity' in body ||
+    'wakeWordPhrase' in body ||
+    'wakeFollowUpSeconds' in body ||
+    'wakeHeadlessSpeak' in body
+  ) {
+    await wakeWordService.applySettings(updated).catch(() => {});
+  }
   res.json({ settings: updated });
 });
 
@@ -120,31 +164,7 @@ app.post('/api/chat', async (req, res) => {
     });
 
     const lastUser = [...msgList].reverse().find((m) => m.role === 'user');
-    const history = readChatHistory();
-    if (lastUser) {
-      history.push({
-        id: `${Date.now()}-u`,
-        role: 'user',
-        content: lastUser.content,
-        source,
-        timestamp: new Date().toISOString(),
-      });
-    }
-    history.push({
-      id: `${Date.now()}-a`,
-      role: 'assistant',
-      content: result.reply,
-      provider: result.provider,
-      model: result.model,
-      latencyMs: result.latencyMs,
-      tokens: result.tokens,
-      fallbackNotice: result.fallbackNotice || null,
-      activeSkills: result.activeSkills || [],
-      toolCalls: result.toolCalls || [],
-      source,
-      timestamp: new Date().toISOString(),
-    });
-    writeChatHistory(history);
+    appendChatExchange(lastUser?.content || '', result, source);
 
     res.json(result);
   } catch (err) {
@@ -184,7 +204,7 @@ app.post('/api/tts', async (req, res) => {
 
 // --- Statistics ---
 
-app.get('/api/stats', async (_req, res) => {
+app.get('/api/stats', (_req, res) => {
   const full = telemetry.getFullStats();
   const { notes } = obsidianMemory.listNotes();
   const tasks = taskScheduler.listTasks();
@@ -195,7 +215,7 @@ app.get('/api/stats', async (_req, res) => {
     tasksTotal: tasks.length,
     tasksDone: tasks.filter((t) => t.status === 'done').length,
     schedulesActive: schedules.filter((s) => s.enabled).length,
-    omniroute: await omnirouteManager.refreshStatus(),
+    opencode: llmService.getOpencodeStatus(),
   });
 });
 
@@ -529,6 +549,48 @@ app.post('/api/control/browser/close', async (_req, res) => {
   res.json(await browserControl.browserClose());
 });
 
+// --- Always-On Wake Word & Rolling Transcript ---
+
+app.get('/api/wake/status', (_req, res) => {
+  res.json(wakeWordService.getStatus());
+});
+
+app.post('/api/wake/toggle', async (req, res) => {
+  try {
+    const current = getSettings();
+    const desired =
+      typeof req.body?.enabled === 'boolean' ? req.body.enabled : !current.wakeWordEnabled;
+    const updated = saveSettings({ wakeWordEnabled: desired });
+    const status = await wakeWordService.applySettings(updated);
+    res.json({ settings: updated, wake: status });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/wake/stop-speaking', (_req, res) => {
+  wakeWordService.stopSpeaking();
+  res.json({ ok: true, wake: wakeWordService.getStatus() });
+});
+
+app.post('/api/wake/clear-transcript', (_req, res) => {
+  wakeWordService.clearRollingTranscript();
+  res.json({ ok: true, wake: wakeWordService.getStatus() });
+});
+
+app.post('/api/wake/simulate', async (req, res) => {
+  try {
+    const { text, speak = false } = req.body || {};
+    if (!text || !String(text).trim()) {
+      return res.status(400).json({ error: 'text is required' });
+    }
+    const result = await wakeWordService.simulateUtterance(String(text), { speak: Boolean(speak) });
+    res.json({ ...result, wake: wakeWordService.getStatus() });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // --- Graceful System Shutdown ---
 
 let shuttingDown = false;
@@ -536,6 +598,9 @@ async function gracefulExit(signal = 'SHUTDOWN') {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log(`\n[JARVIS] Received ${signal}. Initiating shutdown sequence...`);
+  try {
+    wakeWordService.shutdown();
+  } catch {}
   try {
     activeTasksManager.cancelAllRunning();
   } catch {}
@@ -545,7 +610,6 @@ async function gracefulExit(signal = 'SHUTDOWN') {
   try {
     await mcpManager.disconnectAllServers();
   } catch {}
-  omnirouteManager.shutdownOmniroute();
   setTimeout(() => process.exit(0), 250);
 }
 
@@ -570,9 +634,17 @@ if (fs.existsSync(DIST_DIR)) {
 
 app.listen(ENV.PORT, () => {
   console.log(`[JARVIS] Interface active at http://localhost:${ENV.PORT}`);
-  omnirouteManager.ensureOmniroute().catch((err) => {
-    console.warn('[OmniRoute] Startup check error:', err.message);
+  llmService.fetchOpencodeModels(true).catch((err) => {
+    console.warn('[OpenCode] Startup availability probe error:', err.message);
   });
+  wakeWordService
+    .init({
+      onExchange: appendChatExchange,
+      getChatHistory: readChatHistory,
+    })
+    .catch((err) => {
+      console.warn('[WakeWord] Startup error:', err.message);
+    });
   mcpManager.connectEnabledServers().catch(() => {});
   taskScheduler.startSchedulerLoop();
 });

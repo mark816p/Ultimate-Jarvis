@@ -26,12 +26,13 @@ fs.mkdirSync(SKILLS_DIR, { recursive: true });
 export const ENV = {
   PORT: Number(process.env.PORT || 3456),
   GEMINI_API_KEY: process.env.GEMINI_API_KEY || '',
-  OMNIROUTE_API_KEY: process.env.OMNIROUTE_API_KEY || '',
-  OMNIROUTE_URL: (process.env.OMNIROUTE_URL || 'http://127.0.0.1:20128').replace(/\/+$/, ''),
-  OMNIROUTE_PORT: Number(process.env.OMNIROUTE_PORT || 20128),
+  OPENCODE_API_KEY: process.env.OPENCODE_API_KEY || '',
+  OPENCODE_BASE_URL: (process.env.OPENCODE_BASE_URL || 'https://opencode.ai/zen/v1').replace(/\/+$/, ''),
   ELEVENLABS_API_KEY: process.env.ELEVENLABS_API_KEY || '',
   ELEVENLABS_VOICE_ID: process.env.ELEVENLABS_VOICE_ID || 'onwK4e9ZLuTAKqWW03F9',
-  OBSIDIAN_VAULT_PATH: process.env.OBSIDIAN_VAULT_PATH || path.join(ROOT_DIR, 'obsidian-vault'),
+  OBSIDIAN_VAULT_PATH: process.env.OBSIDIAN_VAULT_PATH
+    ? path.resolve(ROOT_DIR, process.env.OBSIDIAN_VAULT_PATH)
+    : path.join(ROOT_DIR, 'obsidian-vault'),
 };
 
 export const JARVIS_VOICES = [
@@ -80,17 +81,42 @@ Ensure data privacy and security are priorities in your responses. When uncertai
 Respond in clean, well-structured paragraphs or bullet points when appropriate. Use clear and formal language with a warm undertone. Avoid slang or overly casual expressions. When presenting data or instructions, make them easy to follow and understand.`;
 
 const DEFAULT_SETTINGS = {
-  provider: 'auto', // 'omniroute' | 'gemini' | 'auto'
-  omnirouteModel: 'agy/gemini-3-flash',
+  provider: 'auto', // 'opencode' | 'gemini' | 'auto'
+  opencodeModel: 'mimo-v2.6-flash-free',
   geminiModel: 'gemini-flash-lite-latest',
   voiceId: ENV.ELEVENLABS_VOICE_ID,
   voiceAutoSpeak: true,
   voiceSpeed: 1.06,
   voicePreset: 'natural', // 'natural' | 'cinematic' | 'crisp'
   vaultPath: ENV.OBSIDIAN_VAULT_PATH,
+  wakeWordEnabled: true,
+  wakeWordPhrase: 'jarvis',
+  wakeSensitivity: 450,
+  wakeFollowUpSeconds: 12,
+  wakeAudioDevice: '',
+  wakeHeadlessSpeak: true,
 };
 
 let cachedSettings = null;
+
+function normalizeSettings(obj) {
+  const next = { ...DEFAULT_SETTINGS, ...obj };
+  if (!['opencode', 'gemini', 'auto'].includes(next.provider)) {
+    next.provider = next.provider && next.provider !== 'gemini' ? 'opencode' : 'auto';
+  }
+  for (const key of Object.keys(next)) {
+    if (key.endsWith('Model') && key !== 'opencodeModel' && key !== 'geminiModel') {
+      delete next[key];
+    }
+  }
+  if (
+    !next.vaultPath ||
+    (String(next.vaultPath).includes('.gemini\\antigravity\\scratch\\jarvis') && !fs.existsSync(next.vaultPath))
+  ) {
+    next.vaultPath = ENV.OBSIDIAN_VAULT_PATH;
+  }
+  return next;
+}
 
 /**
  * Load persisted runtime settings merged with defaults.
@@ -100,13 +126,13 @@ export function getSettings() {
   try {
     if (fs.existsSync(SETTINGS_FILE)) {
       const raw = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
-      cachedSettings = { ...DEFAULT_SETTINGS, ...raw };
+      cachedSettings = normalizeSettings(raw);
       return { ...cachedSettings };
     }
   } catch (err) {
     console.warn('[Config] Failed reading settings.json, using defaults:', err.message);
   }
-  cachedSettings = { ...DEFAULT_SETTINGS };
+  cachedSettings = normalizeSettings({});
   saveSettings(cachedSettings);
   return { ...cachedSettings };
 }
@@ -115,11 +141,8 @@ export function getSettings() {
  * Update and persist runtime settings.
  */
 export function saveSettings(partial) {
-  const current = cachedSettings || { ...DEFAULT_SETTINGS };
-  const next = { ...current, ...partial };
-  if (!['omniroute', 'gemini', 'auto'].includes(next.provider)) {
-    next.provider = 'auto';
-  }
+  const current = cachedSettings || normalizeSettings({});
+  const next = normalizeSettings({ ...current, ...partial });
   cachedSettings = next;
   fs.writeFileSync(SETTINGS_FILE, JSON.stringify(next, null, 2), 'utf8');
   return { ...next };

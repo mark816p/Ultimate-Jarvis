@@ -5,12 +5,16 @@ export default function BottomHudBar({
   telemetry,
   waveformBars = [],
   voiceState = 'idle',
-  omnirouteStatus,
+  opencodeStatus,
+  wakeStatus,
 }) {
   const cpu = telemetry?.cpu ?? 0;
   const ram = telemetry?.ram ?? 0;
   const net = telemetry?.netKbps ?? 0;
-  const isAnimating = voiceState === 'listening' || voiceState === 'speaking';
+  const isAnimating =
+    voiceState === 'listening' ||
+    voiceState === 'speaking' ||
+    wakeStatus?.state === 'speaking';
 
   const bars = waveformBars.length === 35 ? waveformBars : new Array(35).fill(0);
   const centerIdx = 17;
@@ -124,11 +128,10 @@ export default function BottomHudBar({
                 <div className="text-[8px] sm:text-[11px] tracking-[0.15em] sm:tracking-[0.22em] text-[#a6ecff] font-orbitron">
                   CONNECTED
                 </div>
-                {omnirouteStatus && (
-                  <div className="text-[7px] sm:text-[8px] tracking-[0.1em] sm:tracking-[0.14em] text-[#6ce5ff]/60 font-mono-hud">
-                    OMNI:{omnirouteStatus.status?.toUpperCase()}
-                  </div>
-                )}
+                <div className="text-[7px] sm:text-[8px] tracking-[0.1em] sm:tracking-[0.14em] text-[#6ce5ff]/60 font-mono-hud">
+                  {opencodeStatus ? `OPENCODE:${opencodeStatus.status?.toUpperCase()}` : 'OPENCODE:READY'}
+                  {wakeStatus ? ` · WAKE:${wakeStatus.enabled ? 'ON' : 'OFF'}` : ''}
+                </div>
               </div>
               <Wifi className="w-4 h-4 sm:w-5 sm:h-5 text-[#7ae9ff] drop-shadow-[0_0_8px_rgba(92,225,255,0.8)] shrink-0" />
             </div>

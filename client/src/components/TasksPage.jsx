@@ -300,7 +300,7 @@ export default function TasksPage({ onScheduleEvent }) {
               >
                 <option value="auto">Provider: Auto-Route</option>
                 <option value="gemini">Provider: Gemini API (Fast)</option>
-                <option value="omniroute">Provider: OmniRoute (Heavy)</option>
+                <option value="opencode">Provider: OpenCode (Heavy)</option>
               </select>
             </div>
 

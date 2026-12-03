@@ -15,7 +15,9 @@ export default function HudHome({
   audioLevel,
   onToggleMic,
   onOpenChat,
-  omnirouteStatus,
+  opencodeStatus,
+  wakeStatus,
+  onToggleWake,
 }) {
   const isListening = voiceState === 'listening';
   const isSpeaking = voiceState === 'speaking';
@@ -151,7 +153,7 @@ export default function HudHome({
               <div className="flex items-center justify-between">
                 <span className="text-[#7bbad0]/75">SYSTEMS</span>
                 <span className="text-[#8ef2ff]">
-                  {omnirouteStatus?.status === 'running' ? 'ONLINE' : 'STANDBY'}
+                  {opencodeStatus?.status === 'ready' ? 'ONLINE' : 'STANDBY'}
                 </span>
               </div>
               <div className="flex items-center justify-between">
@@ -168,6 +170,28 @@ export default function HudHome({
                   {voiceModuleLabel}
                 </span>
               </div>
+              <div className="flex items-center justify-between pt-1.5 border-t border-[#5ce1ff]/15">
+                <span className="text-[#7bbad0]/75">WAKE ("JARVIS")</span>
+                <button
+                  type="button"
+                  onClick={onToggleWake}
+                  title="Toggle Always-On Headless Wake Word"
+                  className={`px-2 py-0.5 rounded border text-[10px] tracking-[0.14em] cursor-pointer transition-all ${
+                    wakeStatus?.enabled
+                      ? 'border-[#6ce5ff]/60 bg-[#05293b]/80 text-[#9ef5ff]'
+                      : 'border-[#5ce1ff]/20 bg-[#020d15]/60 text-[#7ab8cc]/70'
+                  }`}
+                >
+                  {wakeStatus?.enabled
+                    ? (wakeStatus?.state || 'LISTENING').toUpperCase()
+                    : 'OFF'}
+                </button>
+              </div>
+              {wakeStatus?.rollingTranscript?.length > 0 && (
+                <div className="text-[9px] text-[#7ec9de]/70 truncate pt-0.5">
+                  HEARD: "{wakeStatus.rollingTranscript[wakeStatus.rollingTranscript.length - 1].text}"
+                </div>
+              )}
             </div>
           </div>
         </div>

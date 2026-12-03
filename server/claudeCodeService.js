@@ -3,11 +3,10 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { ENV, ROOT_DIR, getSettings } from './config.js';
 import * as activeTasksManager from './activeTasksManager.js';
-import * as omnirouteManager from './omnirouteManager.js';
 
 /**
- * Execute a coding task via Claude Code CLI (`claude`) routed through OmniRoute
- * using the currently selected OmniRoute model. Supports parallel background execution.
+ * Execute a coding task via Claude Code CLI (`claude`) routed through OpenCode
+ * using the currently selected OpenCode model. Supports parallel background execution.
  */
 export async function launchClaudeCodeTask({
   title,
@@ -20,7 +19,7 @@ export async function launchClaudeCodeTask({
   if (!cleanPrompt) throw new Error('Coding prompt is required');
 
   const settings = getSettings();
-  const targetModel = model || settings.omnirouteModel || 'agy/gemini-3-flash';
+  const targetModel = model || settings.opencodeModel || 'claude-sonnet-4-6';
 
   let workingDir = ROOT_DIR;
   if (cwd && String(cwd).trim()) {
@@ -28,11 +27,6 @@ export async function launchClaudeCodeTask({
     if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
       workingDir = resolved;
     }
-  }
-
-  const omniStatus = await omnirouteManager.refreshStatus();
-  if (omniStatus.status !== 'running') {
-    await omnirouteManager.ensureOmniroute();
   }
 
   const task = activeTasksManager.createTask({
@@ -44,7 +38,7 @@ export async function launchClaudeCodeTask({
 
   activeTasksManager.appendLog(
     task.id,
-    `[Claude Code] Starting in ${workingDir} with OmniRoute model ${targetModel}`
+    `[Claude Code] Starting in ${workingDir} with OpenCode model ${targetModel}`
   );
 
   const args = [
@@ -58,8 +52,9 @@ export async function launchClaudeCodeTask({
 
   const env = {
     ...process.env,
-    ANTHROPIC_BASE_URL: ENV.OMNIROUTE_URL,
-    ANTHROPIC_AUTH_TOKEN: ENV.OMNIROUTE_API_KEY,
+    ANTHROPIC_BASE_URL: ENV.OPENCODE_BASE_URL,
+    ANTHROPIC_AUTH_TOKEN: ENV.OPENCODE_API_KEY,
+    ANTHROPIC_API_KEY: ENV.OPENCODE_API_KEY,
     CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT: '1',
     DISABLE_TELEMETRY: '1',
   };

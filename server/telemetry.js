@@ -16,7 +16,7 @@ const DEFAULT_STATS = {
   totalLatencyMs: 0,
   byProvider: {
     gemini: { requests: 0, tokens: 0, latencyMs: 0 },
-    omniroute: { requests: 0, tokens: 0, latencyMs: 0 },
+    opencode: { requests: 0, tokens: 0, latencyMs: 0 },
   },
   byModel: {},
   hourlyBuckets: {}, // 'YYYY-MM-DDTHH': { requests, tokens }
@@ -145,7 +145,7 @@ export function getLiveSystemMetrics() {
 
 export function recordRequest({ provider, model, source = 'chat', tokens = 0, latencyMs = 0, status = 'ok' }) {
   stats.totalRequests += 1;
-  if (source === 'voice') stats.voiceRequests += 1;
+  if (source === 'voice' || source === 'wake_voice') stats.voiceRequests += 1;
   else if (source === 'scheduler') stats.scheduledRuns += 1;
   else stats.chatRequests += 1;
 

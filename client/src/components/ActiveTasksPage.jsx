@@ -23,7 +23,7 @@ export default function ActiveTasksPage({ tasks = [], settings, onRefresh }) {
   const [mode, setMode] = useState('claude-code'); // 'claude-code' | 'ai'
   const [title, setTitle] = useState('');
   const [prompt, setPrompt] = useState('');
-  const [cwd, setCwd] = useState('C:\\Users\\kinja\\.gemini\\antigravity\\scratch\\jarvis');
+  const [cwd, setCwd] = useState('D:\\AI Creations\\Ultimate Jarvis');
   const [quickApp, setQuickApp] = useState('');
   const [quickUrl, setQuickUrl] = useState('');
   const [launching, setLaunching] = useState(false);
@@ -52,7 +52,7 @@ export default function ActiveTasksPage({ tasks = [], settings, onRefresh }) {
               title: title.trim() || undefined,
               prompt: prompt.trim(),
               cwd: cwd.trim() || undefined,
-              model: settings?.omnirouteModel,
+              model: settings?.opencodeModel,
               waitForCompletion: false,
             }
           : {
@@ -154,7 +154,7 @@ export default function ActiveTasksPage({ tasks = [], settings, onRefresh }) {
             ACTIVE CONCURRENT TASKS & CLAUDE CODE
           </h2>
           <p className="text-[11px] font-mono-hud text-[#6daec2]">
-            Run multiple Claude Code (OmniRoute: {settings?.omnirouteModel}) & AI tasks simultaneously
+            Run multiple Claude Code (OpenCode: {settings?.opencodeModel}) & AI tasks simultaneously
           </p>
         </div>
 
@@ -193,7 +193,7 @@ export default function ActiveTasksPage({ tasks = [], settings, onRefresh }) {
                 }`}
               >
                 <Terminal className="w-3 h-3" />
-                CLAUDE CODE (OMNIROUTE)
+                CLAUDE CODE (OPENCODE)
               </button>
               <button
                 type="button"
@@ -235,7 +235,7 @@ export default function ActiveTasksPage({ tasks = [], settings, onRefresh }) {
             onChange={(e) => setPrompt(e.target.value)}
             placeholder={
               mode === 'claude-code'
-                ? `Describe the coding task for Claude Code (runs via OmniRoute model ${settings?.omnirouteModel})...`
+                ? `Describe the coding task for Claude Code (runs via OpenCode model ${settings?.opencodeModel})...`
                 : 'Describe an independent research/writing task to run in parallel...'
             }
             className="w-full bg-[#03131d] border border-[#5ce1ff]/30 rounded px-3 py-2 text-xs text-[#dcf6ff] focus:outline-none focus:border-[#6ce5ff]"
@@ -245,7 +245,7 @@ export default function ActiveTasksPage({ tasks = [], settings, onRefresh }) {
             <span className="text-[10px] font-mono-hud text-[#6daec2] truncate">
               {feedback ||
                 (mode === 'claude-code'
-                  ? `Model: ${settings?.omnirouteModel} (via OmniRoute)`
+                  ? `Model: ${settings?.opencodeModel} (via OpenCode)`
                   : 'Uses your active universal model setting')}
             </span>
             <button
