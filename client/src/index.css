@@ -120,3 +120,47 @@
   animation: pulseCore 3.2s ease-in-out infinite;
   transform-origin: center;
 }
+
+/* =========================================================
+   Warm Dark Claude / ChatGPT Workspace Theme (Non-HUD Tabs)
+   ========================================================= */
+.workspace-shell {
+  background-color: #212121;
+  color: #ececec;
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+}
+
+.workspace-sidebar {
+  background-color: #171717;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.workspace-card {
+  background-color: #282827;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 12px;
+}
+
+.workspace-composer {
+  background-color: #2b2b2a;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 18px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+}
+
+.font-serif-display {
+  font-family: 'Newsreader', Georgia, serif;
+}
+
+.workspace-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.workspace-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+}
+
+.workspace-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}

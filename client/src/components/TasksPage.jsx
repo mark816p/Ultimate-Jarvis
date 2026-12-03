@@ -143,28 +143,28 @@ export default function TasksPage({ onScheduleEvent }) {
   };
 
   return (
-    <div className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 overflow-y-auto">
+    <div className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 overflow-y-auto workspace-scroll">
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* LEFT COLUMN: TASKS */}
-        <section className="hud-panel rounded-md p-4 flex flex-col gap-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#5ce1ff]/20 pb-3">
+        <section className="workspace-card p-4 flex flex-col gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] pb-3">
             <div>
-              <h2 className="font-orbitron text-sm tracking-[0.22em] text-[#9ef2ff]">
-                DIRECTIVE TASKS
+              <h2 className="font-serif-display text-xl text-[#ececec]">
+                Directive Tasks
               </h2>
-              <p className="text-[11px] font-mono-hud text-[#6daec2]">
+              <p className="text-xs text-[#9b9b99] mt-0.5">
                 Synced automatically to Obsidian · Tasks/Tasks.md
               </p>
             </div>
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1 bg-[#1b1b1a] p-0.5 rounded-lg border border-white/[0.06]">
               {['all', 'pending', 'done'].map((f) => (
                 <button
                   key={f}
                   onClick={() => setFilter(f)}
-                  className={`px-2.5 py-1 rounded text-[10px] font-orbitron uppercase tracking-wider cursor-pointer ${
+                  className={`px-2.5 py-1 rounded-md text-xs capitalize cursor-pointer transition-colors ${
                     filter === f
-                      ? 'bg-[#5ce1ff]/20 border border-[#6ce5ff]/60 text-[#b8f4ff]'
-                      : 'border border-[#5ce1ff]/20 text-[#7ab8cc]'
+                      ? 'bg-[#353533] text-[#ececec] font-medium'
+                      : 'text-[#9b9b99] hover:text-[#ececec]'
                   }`}
                 >
                   {f}
@@ -179,35 +179,35 @@ export default function TasksPage({ onScheduleEvent }) {
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="New task directive..."
-              className="flex-1 bg-[#03131d] border border-[#5ce1ff]/30 rounded px-3 py-2 text-sm text-[#dcf6ff] focus:outline-none focus:border-[#6ce5ff]"
+              className="flex-1 bg-[#1b1b1a] border border-white/[0.1] rounded-lg px-3 py-2 text-sm text-[#ececec] placeholder-[#7c7c7a] focus:outline-none focus:border-[#d97757]"
             />
             <select
               value={priority}
               onChange={(e) => setPriority(e.target.value)}
-              className="bg-[#03131d] border border-[#5ce1ff]/30 rounded px-2.5 py-2 text-xs text-[#c8f3ff] font-mono-hud"
+              className="bg-[#1b1b1a] border border-white/[0.1] rounded-lg px-2.5 py-2 text-xs text-[#ececec] focus:outline-none"
             >
-              <option value="high">HIGH</option>
-              <option value="medium">MEDIUM</option>
-              <option value="low">LOW</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
             </select>
             <input
               type="date"
               value={dueDate}
               onChange={(e) => setDueDate(e.target.value)}
-              className="bg-[#03131d] border border-[#5ce1ff]/30 rounded px-2.5 py-2 text-xs text-[#c8f3ff] font-mono-hud"
+              className="bg-[#1b1b1a] border border-white/[0.1] rounded-lg px-2.5 py-2 text-xs text-[#ececec] focus:outline-none"
             />
             <button
               type="submit"
-              className="px-3.5 py-2 rounded border border-[#6ce5ff]/60 bg-[#062a3d] hover:bg-[#093d57] text-[#b8f4ff] font-orbitron text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+              className="px-3.5 py-2 rounded-lg bg-[#d97757] hover:bg-[#e28567] text-white text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              ADD
+              Add
             </button>
           </form>
 
-          <div className="space-y-2 max-h-[460px] overflow-y-auto pr-1">
+          <div className="space-y-2 max-h-[460px] overflow-y-auto workspace-scroll pr-1">
             {filteredTasks.length === 0 ? (
-              <div className="text-center py-8 text-xs font-mono-hud text-[#6daec2]/70">
+              <div className="text-center py-8 text-xs text-[#8e8e8b]">
                 No tasks in this view.
               </div>
             ) : (
@@ -216,10 +216,10 @@ export default function TasksPage({ onScheduleEvent }) {
                 return (
                   <div
                     key={task.id}
-                    className={`flex items-center justify-between gap-3 rounded border px-3 py-2.5 transition-all ${
+                    className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 transition-all ${
                       isDone
-                        ? 'border-[#5ce1ff]/15 bg-[#020b12]/55 opacity-65'
-                        : 'border-[#5ce1ff]/25 bg-[#03121b]/80'
+                        ? 'border-white/[0.05] bg-[#1e1e1d] opacity-60'
+                        : 'border-white/[0.08] bg-[#222220]'
                     }`}
                   >
                     <button
@@ -227,13 +227,13 @@ export default function TasksPage({ onScheduleEvent }) {
                       className="flex items-center gap-3 text-left flex-1 cursor-pointer"
                     >
                       {isDone ? (
-                        <CheckSquare className="w-4 h-4 text-[#6ce5ff] shrink-0" />
+                        <CheckSquare className="w-4 h-4 text-[#d97757] shrink-0" />
                       ) : (
-                        <Square className="w-4 h-4 text-[#7ab8cc] shrink-0" />
+                        <Square className="w-4 h-4 text-[#8e8e8b] shrink-0" />
                       )}
                       <span
                         className={`text-sm ${
-                          isDone ? 'line-through text-[#7ab8cc]' : 'text-[#dcf6ff]'
+                          isDone ? 'line-through text-[#8e8e8b]' : 'text-[#ececec]'
                         }`}
                       >
                         {task.title}
@@ -242,12 +242,12 @@ export default function TasksPage({ onScheduleEvent }) {
 
                     <div className="flex items-center gap-2 shrink-0">
                       {task.dueDate && (
-                        <span className="text-[10px] font-mono-hud text-[#7ab8cc]">
+                        <span className="text-[11px] font-mono text-[#9b9b99]">
                           {task.dueDate}
                         </span>
                       )}
                       <span
-                        className={`px-1.5 py-0.5 rounded border text-[9px] font-mono-hud uppercase ${priorityBadge(
+                        className={`px-2 py-0.5 rounded-md border text-[10px] uppercase ${priorityBadge(
                           task.priority
                         )}`}
                       >
@@ -255,7 +255,7 @@ export default function TasksPage({ onScheduleEvent }) {
                       </span>
                       <button
                         onClick={() => removeTask(task.id)}
-                        className="text-[#7ab8cc]/60 hover:text-rose-400 cursor-pointer p-1"
+                        className="text-[#8e8e8b] hover:text-rose-400 cursor-pointer p-1"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -268,14 +268,14 @@ export default function TasksPage({ onScheduleEvent }) {
         </section>
 
         {/* RIGHT COLUMN: SCHEDULED TASKS */}
-        <section className="hud-panel rounded-md p-4 flex flex-col gap-4">
-          <div className="flex items-center justify-between border-b border-[#5ce1ff]/20 pb-3">
+        <section className="workspace-card p-4 flex flex-col gap-4">
+          <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
             <div>
-              <h2 className="font-orbitron text-sm tracking-[0.22em] text-[#9ef2ff] flex items-center gap-2">
-                <CalendarClock className="w-4 h-4 text-[#6ce5ff]" />
-                SCHEDULED AUTOMATIONS
+              <h2 className="font-serif-display text-xl text-[#ececec] flex items-center gap-2">
+                <CalendarClock className="w-5 h-5 text-[#d97757]" />
+                Scheduled Automations
               </h2>
-              <p className="text-[11px] font-mono-hud text-[#6daec2]">
+              <p className="text-xs text-[#9b9b99] mt-0.5">
                 Autonomous J.A.R.V.I.S. prompts executed on schedule & logged to Obsidian
               </p>
             </div>
@@ -283,7 +283,7 @@ export default function TasksPage({ onScheduleEvent }) {
 
           <form
             onSubmit={handleAddSchedule}
-            className="rounded border border-[#5ce1ff]/20 bg-[#020d14]/75 p-3 space-y-2.5"
+            className="rounded-xl border border-white/[0.08] bg-[#21211f] p-3.5 space-y-2.5"
           >
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <input
@@ -291,12 +291,12 @@ export default function TasksPage({ onScheduleEvent }) {
                 value={schedName}
                 onChange={(e) => setSchedName(e.target.value)}
                 placeholder="Schedule name (e.g. Morning Briefing)"
-                className="bg-[#03131d] border border-[#5ce1ff]/30 rounded px-3 py-1.5 text-xs text-[#dcf6ff] focus:outline-none focus:border-[#6ce5ff]"
+                className="bg-[#1b1b1a] border border-white/[0.1] rounded-lg px-3 py-1.5 text-xs text-[#ececec] placeholder-[#7c7c7a] focus:outline-none focus:border-[#d97757]"
               />
               <select
                 value={schedProvider}
                 onChange={(e) => setSchedProvider(e.target.value)}
-                className="bg-[#03131d] border border-[#5ce1ff]/30 rounded px-2.5 py-1.5 text-xs text-[#c8f3ff] font-mono-hud"
+                className="bg-[#1b1b1a] border border-white/[0.1] rounded-lg px-2.5 py-1.5 text-xs text-[#ececec] focus:outline-none"
               >
                 <option value="auto">Provider: Auto-Route</option>
                 <option value="gemini">Provider: Gemini API (Fast)</option>
@@ -309,14 +309,14 @@ export default function TasksPage({ onScheduleEvent }) {
               value={schedPrompt}
               onChange={(e) => setSchedPrompt(e.target.value)}
               placeholder="Instruction prompt for J.A.R.V.I.S. to execute..."
-              className="w-full bg-[#03131d] border border-[#5ce1ff]/30 rounded px-3 py-1.5 text-xs text-[#dcf6ff] focus:outline-none focus:border-[#6ce5ff]"
+              className="w-full bg-[#1b1b1a] border border-white/[0.1] rounded-lg px-3 py-2 text-xs text-[#ececec] placeholder-[#7c7c7a] focus:outline-none focus:border-[#d97757]"
             />
 
             <div className="flex flex-wrap items-center gap-2">
               <select
                 value={schedType}
                 onChange={(e) => setSchedType(e.target.value)}
-                className="bg-[#03131d] border border-[#5ce1ff]/30 rounded px-2.5 py-1.5 text-xs text-[#c8f3ff] font-mono-hud"
+                className="bg-[#1b1b1a] border border-white/[0.1] rounded-lg px-2.5 py-1.5 text-xs text-[#ececec] focus:outline-none"
               >
                 <option value="interval">Every N Minutes</option>
                 <option value="daily">Daily Time</option>
@@ -324,14 +324,14 @@ export default function TasksPage({ onScheduleEvent }) {
               </select>
 
               {schedType === 'interval' && (
-                <div className="flex items-center gap-1.5 text-xs font-mono-hud text-[#9de8ff]">
+                <div className="flex items-center gap-1.5 text-xs text-[#d4d4d2]">
                   <span>Every</span>
                   <input
                     type="number"
                     min={1}
                     value={intervalMinutes}
                     onChange={(e) => setIntervalMinutes(e.target.value)}
-                    className="w-20 bg-[#03131d] border border-[#5ce1ff]/30 rounded px-2 py-1 text-xs text-[#dcf6ff]"
+                    className="w-20 bg-[#1b1b1a] border border-white/[0.1] rounded-lg px-2 py-1 text-xs text-[#ececec]"
                   />
                   <span>min</span>
                 </div>
@@ -342,7 +342,7 @@ export default function TasksPage({ onScheduleEvent }) {
                   type="time"
                   value={dailyTime}
                   onChange={(e) => setDailyTime(e.target.value)}
-                  className="bg-[#03131d] border border-[#5ce1ff]/30 rounded px-2.5 py-1 text-xs text-[#dcf6ff] font-mono-hud"
+                  className="bg-[#1b1b1a] border border-white/[0.1] rounded-lg px-2.5 py-1 text-xs text-[#ececec]"
                 />
               )}
 
@@ -351,45 +351,43 @@ export default function TasksPage({ onScheduleEvent }) {
                   type="datetime-local"
                   value={runAt}
                   onChange={(e) => setRunAt(e.target.value)}
-                  className="bg-[#03131d] border border-[#5ce1ff]/30 rounded px-2.5 py-1 text-xs text-[#dcf6ff] font-mono-hud"
+                  className="bg-[#1b1b1a] border border-white/[0.1] rounded-lg px-2.5 py-1 text-xs text-[#ececec]"
                 />
               )}
 
               <button
                 type="submit"
-                className="ml-auto px-3.5 py-1.5 rounded border border-[#6ce5ff]/60 bg-[#062a3d] hover:bg-[#093d57] text-[#b8f4ff] font-orbitron text-[11px] flex items-center gap-1.5 cursor-pointer"
+                className="ml-auto px-3.5 py-1.5 rounded-lg bg-[#d97757] hover:bg-[#e28567] text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                SCHEDULE
+                Schedule
               </button>
             </div>
           </form>
 
-          <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
+          <div className="space-y-2.5 max-h-[380px] overflow-y-auto workspace-scroll pr-1">
             {schedules.length === 0 ? (
-              <div className="text-center py-8 text-xs font-mono-hud text-[#6daec2]/70">
+              <div className="text-center py-8 text-xs text-[#8e8e8b]">
                 No scheduled automations configured.
               </div>
             ) : (
               schedules.map((s) => (
                 <div
                   key={s.id}
-                  className="rounded border border-[#5ce1ff]/25 bg-[#03121b]/85 p-3 space-y-2"
+                  className="rounded-xl border border-white/[0.08] bg-[#222220] p-3.5 space-y-2"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <div className="flex items-center gap-2">
                         <span
                           className={`w-2 h-2 rounded-full ${
-                            s.enabled
-                              ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]'
-                              : 'bg-slate-500'
+                            s.enabled ? 'bg-emerald-400' : 'bg-[#6f6f6d]'
                           }`}
                         />
-                        <span className="font-orbitron text-xs tracking-wider text-[#b8f4ff]">
+                        <span className="text-sm font-medium text-[#ececec]">
                           {s.name}
                         </span>
-                        <span className="text-[10px] font-mono-hud px-1.5 py-0.5 rounded bg-[#041a26] border border-[#5ce1ff]/20 text-[#7ec9de]">
+                        <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-[#1b1b1a] border border-white/[0.06] text-[#b4b4b2]">
                           {s.scheduleType === 'interval'
                             ? `Every ${s.intervalMinutes}m`
                             : s.scheduleType === 'daily'
@@ -397,7 +395,7 @@ export default function TasksPage({ onScheduleEvent }) {
                             : 'Once'}
                         </span>
                       </div>
-                      <p className="text-xs text-[#8ad8ee]/80 mt-1">{s.prompt}</p>
+                      <p className="text-xs text-[#9b9b99] mt-1">{s.prompt}</p>
                     </div>
 
                     <div className="flex items-center gap-1.5">
@@ -405,15 +403,15 @@ export default function TasksPage({ onScheduleEvent }) {
                         onClick={() => runNow(s.id)}
                         disabled={runningId === s.id}
                         title="Run Now"
-                        className="px-2 py-1 rounded border border-[#6ce5ff]/40 bg-[#052333] hover:bg-[#083850] text-[10px] font-orbitron text-[#9ef2ff] flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        className="px-2.5 py-1 rounded-lg bg-[#353533] hover:bg-[#40403e] text-xs text-[#ececec] flex items-center gap-1 cursor-pointer disabled:opacity-50"
                       >
-                        <Play className="w-3 h-3" />
-                        {runningId === s.id ? 'RUNNING' : 'RUN'}
+                        <Play className="w-3 h-3 text-[#d97757]" />
+                        {runningId === s.id ? 'Running' : 'Run'}
                       </button>
                       <button
                         onClick={() => toggleSchedule(s)}
                         title={s.enabled ? 'Pause' : 'Enable'}
-                        className="p-1.5 rounded border border-[#5ce1ff]/25 text-[#8ad8ee] hover:border-[#6ce5ff] cursor-pointer"
+                        className="p-1.5 rounded-lg border border-white/[0.08] text-[#b4b4b2] hover:text-white cursor-pointer"
                       >
                         {s.enabled ? (
                           <Pause className="w-3.5 h-3.5" />
@@ -423,14 +421,14 @@ export default function TasksPage({ onScheduleEvent }) {
                       </button>
                       <button
                         onClick={() => removeSchedule(s.id)}
-                        className="p-1.5 text-[#7ab8cc]/60 hover:text-rose-400 cursor-pointer"
+                        className="p-1.5 text-[#8e8e8b] hover:text-rose-400 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono-hud text-[#6daec2]/80">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#8e8e8b]">
                     <span>
                       Next:{' '}
                       {s.nextRunAt ? new Date(s.nextRunAt).toLocaleString() : 'Paused / Done'}
@@ -438,7 +436,7 @@ export default function TasksPage({ onScheduleEvent }) {
                     {s.lastResult && (
                       <button
                         onClick={() => setExpandedId(expandedId === s.id ? null : s.id)}
-                        className="flex items-center gap-1 text-[#6ce5ff] hover:underline cursor-pointer"
+                        className="flex items-center gap-1 text-[#d97757] hover:underline cursor-pointer"
                       >
                         Last output
                         {expandedId === s.id ? (
@@ -451,7 +449,7 @@ export default function TasksPage({ onScheduleEvent }) {
                   </div>
 
                   {expandedId === s.id && s.lastResult && (
-                    <div className="mt-2 rounded bg-[#01090f] border border-[#5ce1ff]/20 p-2.5 text-xs text-[#cceeff] whitespace-pre-wrap max-h-40 overflow-y-auto">
+                    <div className="mt-2 rounded-lg bg-[#161615] border border-white/[0.08] p-3 text-xs text-[#d4d4d2] whitespace-pre-wrap max-h-40 overflow-y-auto workspace-scroll">
                       {s.lastResult}
                     </div>
                   )}

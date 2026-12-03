@@ -1,6 +1,6 @@
 {
   "name": "jarvis-assistant",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "J.A.R.V.I.S. AI Assistant with 1:1 HUD, Dual-Tier Gemini + OpenCode, Always-On Headless Wake Word, ElevenLabs Voice, Obsidian Memory, Tasks & Statistics",
   "type": "module",
   "scripts": {

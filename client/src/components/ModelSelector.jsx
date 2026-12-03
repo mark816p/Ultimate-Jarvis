@@ -1,186 +1,240 @@
-import React from 'react';
-import { RefreshCw, Cpu, Sparkles, Zap } from 'lucide-react';
+import React, { useState, useRef, useEffect } from 'react';
+import { RefreshCw, ChevronDown, Volume2, VolumeX, Cpu, Zap } from 'lucide-react';
 
 /**
- * Universal Model Selector rendered in Chat window and synced globally with Voice UI.
- * Provides separate dropdowns for OpenCode and Gemini API.
+ * Compact inline Model & Voice Picker matching the Claude/ChatGPT composer dropdown.
+ * Opens a popover with Auto/OpenCode/Gemini routing, both model dropdowns, and ElevenLabs voice controls.
  */
 export default function ModelSelector({
   settings,
   models,
+  voices,
   opencodeStatus,
   onUpdateSettings,
   onRefreshModels,
   refreshing,
+  popoverPlacement = 'top', // 'top' | 'bottom'
 }) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocClick = (e) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [open]);
+
   const provider = settings?.provider || 'auto';
   const opencodeList = models?.opencode || [];
   const geminiList = models?.gemini || [];
 
-  const statusColor =
-    opencodeStatus?.status === 'ready'
-      ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]'
-      : opencodeStatus?.status === 'probing'
-      ? 'bg-amber-400 animate-pulse'
-      : 'bg-rose-400';
+  const activeModelId =
+    provider === 'gemini'
+      ? settings?.geminiModel || 'gemini-flash-lite-latest'
+      : settings?.opencodeModel || 'mimo-v2.6-flash-free';
 
-  const statusText =
-    opencodeStatus?.status === 'probing'
-      ? 'PROBING...'
-      : opencodeStatus?.status === 'unconfigured'
-      ? 'UNCONFIGURED'
-      : `${opencodeList.length} AVAILABLE`;
-
-  const selectOpencodeModel = (modelId) => {
-    onUpdateSettings({ provider: 'opencode', opencodeModel: modelId });
-  };
-
-  const selectGeminiModel = (modelId) => {
-    onUpdateSettings({ provider: 'gemini', geminiModel: modelId });
+  const findLabel = () => {
+    if (provider === 'auto') {
+      const oc = opencodeList.find((m) => m.id === settings?.opencodeModel);
+      return `Auto · ${oc?.name || settings?.opencodeModel || 'OpenCode'}`;
+    }
+    if (provider === 'gemini') {
+      const gm = geminiList.find((m) => m.id === settings?.geminiModel);
+      return gm?.name || settings?.geminiModel || 'Gemini';
+    }
+    const oc = opencodeList.find((m) => m.id === settings?.opencodeModel);
+    return oc?.name || activeModelId;
   };
 
   return (
-    <div className="hud-panel rounded-md p-3 flex flex-col gap-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-[10px] font-orbitron tracking-[0.2em] text-[#8ad8ee]">
-          <Sparkles className="w-3.5 h-3.5 text-[#6ce5ff]" />
-          <span>UNIVERSAL MODEL MATRIX (CHAT & VOICE)</span>
-        </div>
+    <div ref={wrapRef} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[12px] text-[#c5c5c2] hover:text-[#ececec] hover:bg-[#353533] transition-colors cursor-pointer max-w-[210px]"
+        title="Select model, provider & voice"
+      >
+        <span className="truncate">{findLabel()}</span>
+        <ChevronDown className="w-3.5 h-3.5 text-[#9b9b99] shrink-0" />
+      </button>
 
-        <div className="flex items-center gap-1.5">
-          {['auto', 'opencode', 'gemini'].map((mode) => (
-            <button
-              key={mode}
-              onClick={() => onUpdateSettings({ provider: mode })}
-              className={`px-2.5 py-1 rounded text-[10px] font-orbitron tracking-[0.15em] uppercase transition-all cursor-pointer ${
-                provider === mode
-                  ? 'bg-[#5ce1ff]/20 border border-[#6ce5ff] text-[#b4f4ff] shadow-[0_0_10px_rgba(92,225,255,0.25)]'
-                  : 'border border-[#5ce1ff]/20 text-[#78b6ca] hover:text-[#b4f4ff]'
-              }`}
-            >
-              {mode === 'auto' ? 'AUTO ROUTE' : mode === 'opencode' ? 'OPENCODE' : 'GEMINI API'}
-            </button>
-          ))}
-          <button
-            onClick={onRefreshModels}
-            disabled={refreshing}
-            title="Refresh live models from OpenCode & Gemini API"
-            className="p-1.5 rounded border border-[#5ce1ff]/25 text-[#8ad8ee] hover:border-[#6ce5ff] hover:text-white transition-all cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
-      </div>
-
-      {/* Separate Dropdowns for OpenCode and Gemini API */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-        {/* Dropdown 1: OpenCode */}
+      {open && (
         <div
-          className={`rounded border p-2 transition-all ${
-            provider === 'opencode'
-              ? 'border-[#6ce5ff] bg-[#041d2c]/80 shadow-[0_0_12px_rgba(92,225,255,0.18)]'
-              : 'border-[#5ce1ff]/25 bg-[#020d15]/80'
+          className={`absolute right-0 z-50 w-[330px] sm:w-[370px] rounded-xl bg-[#262625] border border-white/[0.12] shadow-2xl p-3.5 space-y-3 text-left ${
+            popoverPlacement === 'bottom' ? 'top-full mt-2' : 'bottom-full mb-2'
           }`}
         >
-          <div className="flex items-center justify-between mb-1">
-            <label className="flex items-center gap-1.5 text-[10px] font-orbitron tracking-[0.14em] text-[#9de8ff]">
-              <Cpu className="w-3 h-3 text-[#6ce5ff]" />
-              OPENCODE (HEAVY / CLOUD)
-            </label>
-            <span className="flex items-center gap-1.5 text-[9px] font-mono-hud text-[#8ad8ee]/80">
-              <span className={`w-1.5 h-1.5 rounded-full ${statusColor}`} />
-              {statusText}
-            </span>
-          </div>
-          <select
-            value={opencodeList.length > 0 ? settings?.opencodeModel || opencodeList[0].id : ''}
-            onChange={(e) => selectOpencodeModel(e.target.value)}
-            disabled={opencodeList.length === 0}
-            className="w-full bg-[#03131d] border border-[#5ce1ff]/30 rounded px-2.5 py-1.5 text-xs text-[#d6f6ff] font-mono-hud focus:outline-none focus:border-[#6ce5ff] disabled:opacity-65"
-          >
-            {opencodeList.length === 0 ? (
-              <option value="" disabled>
-                {opencodeStatus?.status === 'probing'
-                  ? 'Testing OpenCode free models...'
-                  : 'No OpenCode models available'}
-              </option>
-            ) : (
-              Object.entries(
-                opencodeList.reduce((acc, m) => {
-                  const g = m.group || 'OpenCode';
-                  if (!acc[g]) acc[g] = [];
-                  acc[g].push(m);
-                  return acc;
-                }, {})
-              ).map(([groupLabel, items]) => (
-                <optgroup key={groupLabel} label={groupLabel}>
-                  {items.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name} ({m.id})
-                    </option>
-                  ))}
-                </optgroup>
-              ))
-            )}
-          </select>
-          {opencodeList.length === 0 && opencodeStatus?.lastError && (
-            <div
-              className="mt-1 text-[9px] font-mono-hud text-amber-300/80 truncate"
-              title={opencodeStatus.lastError}
-            >
-              {opencodeStatus.lastError}
+          {/* Routing Mode + Refresh */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1 bg-[#1b1b1a] p-0.5 rounded-lg border border-white/[0.06]">
+              {[
+                { id: 'auto', label: 'Auto' },
+                { id: 'opencode', label: 'OpenCode' },
+                { id: 'gemini', label: 'Gemini' },
+              ].map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => onUpdateSettings({ provider: m.id })}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                    provider === m.id
+                      ? 'bg-[#353533] text-[#ececec]'
+                      : 'text-[#9b9b99] hover:text-[#ececec]'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
             </div>
-          )}
-        </div>
-
-        {/* Dropdown 2: Gemini API */}
-        <div
-          className={`rounded border p-2 transition-all ${
-            provider === 'gemini'
-              ? 'border-[#6ce5ff] bg-[#041d2c]/80 shadow-[0_0_12px_rgba(92,225,255,0.18)]'
-              : 'border-[#5ce1ff]/25 bg-[#020d15]/80'
-          }`}
-        >
-          <div className="flex items-center justify-between mb-1">
-            <label className="flex items-center gap-1.5 text-[10px] font-orbitron tracking-[0.14em] text-[#9de8ff]">
-              <Zap className="w-3 h-3 text-[#6ce5ff]" />
-              GEMINI API (SMALL / DIRECT)
-            </label>
-            <span className="text-[9px] font-mono-hud text-[#6ce5ff]/70">
-              {geminiList.length} MODELS
-            </span>
+            <button
+              type="button"
+              onClick={onRefreshModels}
+              disabled={refreshing}
+              title="Refresh live models"
+              className="p-1.5 rounded-lg border border-white/[0.08] text-[#9b9b99] hover:text-[#ececec] hover:bg-[#353533] cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            </button>
           </div>
-          <select
-            value={settings?.geminiModel || 'gemini-flash-lite-latest'}
-            onChange={(e) => selectGeminiModel(e.target.value)}
-            className="w-full bg-[#03131d] border border-[#5ce1ff]/30 rounded px-2.5 py-1.5 text-xs text-[#d6f6ff] font-mono-hud focus:outline-none focus:border-[#6ce5ff]"
-          >
-            {geminiList.length === 0 ? (
-              <option value="gemini-flash-lite-latest">gemini-flash-lite-latest</option>
-            ) : (
-              geminiList.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name} ({m.id})
-                </option>
-              ))
-            )}
-          </select>
-        </div>
-      </div>
 
-      <div className="text-[10px] font-mono-hud text-[#7ab8cc]/80 flex flex-wrap items-center justify-between gap-2">
-        <span>
-          ACTIVE FOR CHAT & VOICE:{' '}
-          <strong className="text-[#9ef2ff]">
-            {provider === 'auto'
-              ? `AUTO (${settings?.geminiModel} / ${settings?.opencodeModel})`
-              : provider === 'opencode'
-              ? `OPENCODE → ${settings?.opencodeModel}`
-              : `GEMINI API → ${settings?.geminiModel}`}
-          </strong>
-        </span>
-        {settings?.voiceAutoSpeak && <span className="text-[#6ce5ff]">ELEVENLABS VOICE SYNCED</span>}
-      </div>
+          {/* OpenCode Model */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px] text-[#9b9b99]">
+              <span className="flex items-center gap-1.5">
+                <Cpu className="w-3 h-3 text-[#d97757]" />
+                OpenCode (Heavy / Cloud)
+              </span>
+              <span className="flex items-center gap-1 text-[10px]">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    opencodeStatus?.status === 'ready' ? 'bg-emerald-400' : 'bg-rose-400'
+                  }`}
+                />
+                {opencodeStatus?.status === 'ready' ? 'Ready' : 'Unconfigured'}
+              </span>
+            </div>
+            <select
+              value={settings?.opencodeModel || 'mimo-v2.6-flash-free'}
+              onChange={(e) =>
+                onUpdateSettings({ provider: 'opencode', opencodeModel: e.target.value })
+              }
+              className="w-full bg-[#1b1b1a] border border-white/[0.1] rounded-lg px-2.5 py-1.5 text-xs text-[#ececec] focus:outline-none focus:border-[#d97757]"
+            >
+              {opencodeList.length === 0 ? (
+                <option value={settings?.opencodeModel || 'mimo-v2.6-flash-free'}>
+                  {settings?.opencodeModel || 'mimo-v2.6-flash-free'}
+                </option>
+              ) : (
+                Object.entries(
+                  opencodeList.reduce((acc, m) => {
+                    const g = m.group || 'OpenCode';
+                    if (!acc[g]) acc[g] = [];
+                    acc[g].push(m);
+                    return acc;
+                  }, {})
+                ).map(([groupLabel, items]) => (
+                  <optgroup key={groupLabel} label={groupLabel}>
+                    {items.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name} ({m.id})
+                      </option>
+                    ))}
+                  </optgroup>
+                ))
+              )}
+            </select>
+          </div>
+
+          {/* Gemini Model */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px] text-[#9b9b99]">
+              <span className="flex items-center gap-1.5">
+                <Zap className="w-3 h-3 text-emerald-400" />
+                Gemini API (Fast / Direct)
+              </span>
+              <span className="text-[10px]">{geminiList.length} models</span>
+            </div>
+            <select
+              value={settings?.geminiModel || 'gemini-flash-lite-latest'}
+              onChange={(e) =>
+                onUpdateSettings({ provider: 'gemini', geminiModel: e.target.value })
+              }
+              className="w-full bg-[#1b1b1a] border border-white/[0.1] rounded-lg px-2.5 py-1.5 text-xs text-[#ececec] focus:outline-none focus:border-[#d97757]"
+            >
+              {geminiList.length === 0 ? (
+                <option value="gemini-flash-lite-latest">gemini-flash-lite-latest</option>
+              ) : (
+                geminiList.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name} ({m.id})
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+
+          {/* Voice Settings */}
+          <div className="pt-2 border-t border-white/[0.08] space-y-2">
+            <div className="flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ voiceAutoSpeak: !settings?.voiceAutoSpeak })}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#1b1b1a] border border-white/[0.08] text-[11px] text-[#d4d4d2] hover:text-white cursor-pointer"
+              >
+                {settings?.voiceAutoSpeak ? (
+                  <Volume2 className="w-3.5 h-3.5 text-[#d97757]" />
+                ) : (
+                  <VolumeX className="w-3.5 h-3.5 text-[#7c7c7a]" />
+                )}
+                Auto-Speak: {settings?.voiceAutoSpeak ? 'On' : 'Off'}
+              </button>
+
+              <span className="text-[11px] text-[#9b9b99]">
+                Pace {Number(settings?.voiceSpeed ?? 1.06).toFixed(2)}x
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <select
+                value={settings?.voiceId || 'onwK4e9ZLuTAKqWW03F9'}
+                onChange={(e) => onUpdateSettings({ voiceId: e.target.value })}
+                className="bg-[#1b1b1a] border border-white/[0.08] rounded-lg px-2 py-1 text-[11px] text-[#ececec] focus:outline-none"
+              >
+                {(voices || []).map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.name} ({v.accent})
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={settings?.voicePreset || 'natural'}
+                onChange={(e) => onUpdateSettings({ voicePreset: e.target.value })}
+                className="bg-[#1b1b1a] border border-white/[0.08] rounded-lg px-2 py-1 text-[11px] text-[#ececec] focus:outline-none"
+              >
+                <option value="natural">Natural</option>
+                <option value="cinematic">Cinematic</option>
+                <option value="crisp">Crisp</option>
+              </select>
+            </div>
+
+            <input
+              type="range"
+              min="0.75"
+              max="1.20"
+              step="0.02"
+              value={settings?.voiceSpeed ?? 1.06}
+              onChange={(e) => onUpdateSettings({ voiceSpeed: Number(e.target.value) })}
+              className="w-full accent-[#d97757] cursor-pointer"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

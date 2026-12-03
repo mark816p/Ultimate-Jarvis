@@ -3,20 +3,20 @@ import { Activity, Cpu, Database, MessageSquare, Mic, Clock, RefreshCw } from 'l
 
 function KpiCard({ icon: Icon, label, value, sub }) {
   return (
-    <div className="hud-panel rounded-md p-3.5 flex flex-col justify-between">
-      <div className="flex items-center justify-between text-[#7ab8cc] mb-2">
-        <span className="font-orbitron text-[10px] tracking-[0.18em]">{label}</span>
-        <Icon className="w-4 h-4 text-[#6ce5ff]" />
+    <div className="workspace-card p-4 flex flex-col justify-between">
+      <div className="flex items-center justify-between text-[#9b9b99] mb-2">
+        <span className="text-[11px] font-medium tracking-wide">{label}</span>
+        <Icon className="w-4 h-4 text-[#d97757]" />
       </div>
-      <div className="font-orbitron text-xl sm:text-2xl text-[#b8f4ff]">{value}</div>
-      {sub && <div className="text-[10px] font-mono-hud text-[#6daec2]/80 mt-1">{sub}</div>}
+      <div className="font-serif-display text-2xl sm:text-3xl text-[#ececec]">{value}</div>
+      {sub && <div className="text-[11px] text-[#8e8e8b] mt-1">{sub}</div>}
     </div>
   );
 }
 
-function MiniSparkline({ points, color = '#6ce5ff', max = 100 }) {
+function MiniSparkline({ points, color = '#d97757', max = 100 }) {
   if (!points || points.length < 2) {
-    return <div className="h-14 flex items-center text-[10px] font-mono-hud text-[#6daec2]/60">Sampling...</div>;
+    return <div className="h-14 flex items-center text-[11px] text-[#7c7c7a]">Sampling...</div>;
   }
   const w = 240;
   const h = 52;
@@ -31,7 +31,7 @@ function MiniSparkline({ points, color = '#6ce5ff', max = 100 }) {
 
   return (
     <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-14 overflow-visible">
-      <path d={path} fill="none" stroke={color} strokeWidth="1.8" />
+      <path d={path} fill="none" stroke={color} strokeWidth="2" />
     </svg>
   );
 }
@@ -59,8 +59,8 @@ export default function StatisticsPage() {
 
   if (loading && !stats) {
     return (
-      <div className="flex-1 flex items-center justify-center font-orbitron text-xs tracking-[0.25em] text-[#6ce5ff]">
-        LOADING TELEMETRY & ANALYTICS...
+      <div className="flex-1 flex items-center justify-center text-sm text-[#9b9b99]">
+        Loading telemetry & analytics...
       </div>
     );
   }
@@ -76,23 +76,23 @@ export default function StatisticsPage() {
   const sysHistory = stats?.system?.history || [];
 
   return (
-    <div className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 overflow-y-auto space-y-5">
+    <div className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 overflow-y-auto workspace-scroll space-y-5">
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="font-orbitron text-sm sm:text-base tracking-[0.24em] text-[#9ef2ff]">
-            SYSTEM TELEMETRY & USAGE STATISTICS
+          <h2 className="font-serif-display text-2xl text-[#ececec]">
+            System Telemetry & Usage Statistics
           </h2>
-          <p className="text-[11px] font-mono-hud text-[#6daec2]">
+          <p className="text-xs text-[#9b9b99] mt-0.5">
             Live host resource metrics, model routing distribution, and Obsidian memory footprint
           </p>
         </div>
         <button
           onClick={fetchStats}
-          className="px-3 py-1.5 rounded border border-[#5ce1ff]/30 text-[#8ad8ee] hover:border-[#6ce5ff] text-xs font-orbitron flex items-center gap-1.5 cursor-pointer"
+          className="px-3 py-1.5 rounded-lg border border-white/[0.1] bg-[#282827] hover:bg-[#353533] text-[#ececec] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
         >
           <RefreshCw className="w-3.5 h-3.5" />
-          REFRESH
+          Refresh
         </button>
       </div>
 
@@ -100,37 +100,37 @@ export default function StatisticsPage() {
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <KpiCard
           icon={MessageSquare}
-          label="TOTAL REQUESTS"
+          label="Total Requests"
           value={stats?.totalRequests ?? 0}
           sub={`${stats?.chatRequests ?? 0} chat · ${stats?.scheduledRuns ?? 0} sched`}
         />
         <KpiCard
           icon={Mic}
-          label="VOICE QUERIES"
+          label="Voice Queries"
           value={stats?.voiceRequests ?? 0}
           sub={`${stats?.ttsRequests ?? 0} ElevenLabs TTS`}
         />
         <KpiCard
           icon={Activity}
-          label="TOTAL TOKENS"
+          label="Total Tokens"
           value={(stats?.totalTokens ?? 0).toLocaleString()}
           sub="Prompt + completion"
         />
         <KpiCard
           icon={Clock}
-          label="AVG LATENCY"
+          label="Avg Latency"
           value={`${stats?.avgLatencyMs ?? 0}ms`}
           sub="Across all models"
         />
         <KpiCard
           icon={Database}
-          label="OBSIDIAN NOTES"
+          label="Obsidian Notes"
           value={stats?.memoryNoteCount ?? 0}
           sub="Persistent vault"
         />
         <KpiCard
           icon={Cpu}
-          label="TASKS DONE"
+          label="Tasks Done"
           value={`${stats?.tasksDone ?? 0}/${stats?.tasksTotal ?? 0}`}
           sub={`${stats?.schedulesActive ?? 0} active schedules`}
         />
@@ -138,37 +138,37 @@ export default function StatisticsPage() {
 
       {/* Provider Split + 24h Activity */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-5 hud-panel rounded-md p-4 space-y-4">
-          <h3 className="font-orbitron text-xs tracking-[0.2em] text-[#9ef2ff]">
-            PROVIDER ROUTING DISTRIBUTION
+        <div className="lg:col-span-5 workspace-card p-4 space-y-4">
+          <h3 className="text-sm font-medium text-[#ececec]">
+            Provider Routing Distribution
           </h3>
 
           <div className="space-y-3">
             <div>
-              <div className="flex justify-between text-xs font-mono-hud mb-1">
-                <span className="text-[#9de8ff]">OPENCODE (HEAVY / CLOUD)</span>
-                <span className="text-[#6ce5ff]">
+              <div className="flex justify-between text-xs mb-1">
+                <span className="text-[#d4d4d2]">OpenCode (Heavy / Cloud)</span>
+                <span className="text-[#f0a58d] font-mono">
                   {opencodeReq} req ({opencodePct}%)
                 </span>
               </div>
-              <div className="h-2.5 rounded-full bg-[#02121b] border border-[#5ce1ff]/20 overflow-hidden">
+              <div className="h-2.5 rounded-full bg-[#1b1b1a] border border-white/[0.06] overflow-hidden">
                 <div
-                  className="h-full bg-gradient-to-r from-[#00a8e8] to-[#7ae9ff]"
+                  className="h-full bg-[#d97757] rounded-full"
                   style={{ width: `${opencodePct}%` }}
                 />
               </div>
             </div>
 
             <div>
-              <div className="flex justify-between text-xs font-mono-hud mb-1">
-                <span className="text-[#9de8ff]">GEMINI API (SMALL / DIRECT)</span>
-                <span className="text-emerald-300">
+              <div className="flex justify-between text-xs mb-1">
+                <span className="text-[#d4d4d2]">Gemini API (Small / Direct)</span>
+                <span className="text-emerald-300 font-mono">
                   {gemReq} req ({gemPct}%)
                 </span>
               </div>
-              <div className="h-2.5 rounded-full bg-[#02121b] border border-[#5ce1ff]/20 overflow-hidden">
+              <div className="h-2.5 rounded-full bg-[#1b1b1a] border border-white/[0.06] overflow-hidden">
                 <div
-                  className="h-full bg-gradient-to-r from-emerald-500 to-teal-300"
+                  className="h-full bg-emerald-400 rounded-full"
                   style={{ width: `${gemPct}%` }}
                 />
               </div>
@@ -176,18 +176,18 @@ export default function StatisticsPage() {
           </div>
 
           {/* Live Host Sparklines */}
-          <div className="pt-2 border-t border-[#5ce1ff]/15 grid grid-cols-2 gap-3">
+          <div className="pt-3 border-t border-white/[0.08] grid grid-cols-2 gap-3">
             <div>
-              <div className="flex justify-between text-[10px] font-mono-hud text-[#7ab8cc]">
-                <span>LIVE CPU</span>
-                <span>{stats?.system?.cpu ?? 0}%</span>
+              <div className="flex justify-between text-[11px] text-[#9b9b99]">
+                <span>Live CPU</span>
+                <span className="font-mono text-[#ececec]">{stats?.system?.cpu ?? 0}%</span>
               </div>
-              <MiniSparkline points={sysHistory.map((p) => p.cpu)} color="#6ce5ff" />
+              <MiniSparkline points={sysHistory.map((p) => p.cpu)} color="#d97757" />
             </div>
             <div>
-              <div className="flex justify-between text-[10px] font-mono-hud text-[#7ab8cc]">
-                <span>LIVE RAM</span>
-                <span>{stats?.system?.ram ?? 0}%</span>
+              <div className="flex justify-between text-[11px] text-[#9b9b99]">
+                <span>Live RAM</span>
+                <span className="font-mono text-[#ececec]">{stats?.system?.ram ?? 0}%</span>
               </div>
               <MiniSparkline points={sysHistory.map((p) => p.ram)} color="#34d399" />
             </div>
@@ -195,12 +195,12 @@ export default function StatisticsPage() {
         </div>
 
         {/* 24-hour Activity Bar Chart */}
-        <div className="lg:col-span-7 hud-panel rounded-md p-4 flex flex-col justify-between">
+        <div className="lg:col-span-7 workspace-card p-4 flex flex-col justify-between">
           <div className="flex items-center justify-between mb-3">
-            <h3 className="font-orbitron text-xs tracking-[0.2em] text-[#9ef2ff]">
-              24-HOUR INTERACTION TIMELINE
+            <h3 className="text-sm font-medium text-[#ececec]">
+              24-Hour Interaction Timeline
             </h3>
-            <span className="text-[10px] font-mono-hud text-[#6daec2]">REQUESTS / HOUR</span>
+            <span className="text-[11px] text-[#8e8e8b]">Requests / hour</span>
           </div>
 
           <div className="flex items-end gap-1.5 h-36 pt-2">
@@ -213,10 +213,10 @@ export default function StatisticsPage() {
                   className="flex-1 flex flex-col items-center justify-end h-full group"
                 >
                   <div
-                    className="w-full rounded-t bg-[#5ce1ff]/50 group-hover:bg-[#8ef2ff] transition-all"
+                    className="w-full rounded-t bg-[#d97757]/60 group-hover:bg-[#d97757] transition-all"
                     style={{ height: `${b.requests === 0 ? 3 : hPct}%` }}
                   />
-                  <span className="mt-1 text-[8px] font-mono-hud text-[#6daec2]/70 hidden sm:block">
+                  <span className="mt-1 text-[9px] font-mono text-[#7c7c7a] hidden sm:block">
                     {b.hour.slice(0, 2)}
                   </span>
                 </div>
@@ -228,28 +228,28 @@ export default function StatisticsPage() {
 
       {/* Model Breakdown + Recent Logs */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-5 hud-panel rounded-md p-4">
-          <h3 className="font-orbitron text-xs tracking-[0.2em] text-[#9ef2ff] mb-3">
-            MODEL BREAKDOWN
+        <div className="lg:col-span-5 workspace-card p-4">
+          <h3 className="text-sm font-medium text-[#ececec] mb-3">
+            Model Breakdown
           </h3>
           {(stats?.models || []).length === 0 ? (
-            <p className="text-xs font-mono-hud text-[#6daec2]/70 py-4">
+            <p className="text-xs text-[#8e8e8b] py-4">
               No model calls recorded yet.
             </p>
           ) : (
-            <div className="space-y-2.5 max-h-60 overflow-y-auto pr-1">
+            <div className="space-y-2.5 max-h-60 overflow-y-auto workspace-scroll pr-1">
               {stats.models.map((m) => (
                 <div
                   key={`${m.provider}:${m.model}`}
-                  className="flex items-center justify-between text-xs font-mono-hud border-b border-[#5ce1ff]/10 pb-2"
+                  className="flex items-center justify-between text-xs border-b border-white/[0.06] pb-2"
                 >
                   <div className="truncate pr-2">
-                    <div className="text-[#c8f3ff] truncate">{m.model}</div>
-                    <div className="text-[10px] text-[#6daec2]">{m.provider}</div>
+                    <div className="text-[#ececec] truncate font-mono">{m.model}</div>
+                    <div className="text-[11px] text-[#8e8e8b]">{m.provider}</div>
                   </div>
-                  <div className="text-right shrink-0">
-                    <div className="text-[#8ef2ff]">{m.requests} req</div>
-                    <div className="text-[10px] text-[#6daec2]">
+                  <div className="text-right shrink-0 font-mono">
+                    <div className="text-[#f0a58d]">{m.requests} req</div>
+                    <div className="text-[11px] text-[#8e8e8b]">
                       {m.tokens.toLocaleString()} tok · {m.avgLatencyMs}ms
                     </div>
                   </div>
@@ -259,30 +259,30 @@ export default function StatisticsPage() {
           )}
         </div>
 
-        <div className="lg:col-span-7 hud-panel rounded-md p-4">
-          <h3 className="font-orbitron text-xs tracking-[0.2em] text-[#9ef2ff] mb-3">
-            RECENT TRANSMISSION LOG
+        <div className="lg:col-span-7 workspace-card p-4">
+          <h3 className="text-sm font-medium text-[#ececec] mb-3">
+            Recent Transmission Log
           </h3>
           {(stats?.recentLogs || []).length === 0 ? (
-            <p className="text-xs font-mono-hud text-[#6daec2]/70 py-4">
+            <p className="text-xs text-[#8e8e8b] py-4">
               No transmissions logged yet.
             </p>
           ) : (
-            <div className="overflow-x-auto max-h-60 overflow-y-auto">
-              <table className="w-full text-left text-[11px] font-mono-hud">
-                <thead className="text-[#6daec2]/80 border-b border-[#5ce1ff]/20">
+            <div className="overflow-x-auto max-h-60 overflow-y-auto workspace-scroll">
+              <table className="w-full text-left text-xs">
+                <thead className="text-[#8e8e8b] border-b border-white/[0.08]">
                   <tr>
-                    <th className="py-1.5 pr-2">TIME</th>
-                    <th className="py-1.5 pr-2">SOURCE</th>
-                    <th className="py-1.5 pr-2">MODEL</th>
-                    <th className="py-1.5 pr-2 text-right">TOKENS</th>
-                    <th className="py-1.5 text-right">LATENCY</th>
+                    <th className="py-1.5 pr-2 font-medium">Time</th>
+                    <th className="py-1.5 pr-2 font-medium">Source</th>
+                    <th className="py-1.5 pr-2 font-medium">Model</th>
+                    <th className="py-1.5 pr-2 text-right font-medium">Tokens</th>
+                    <th className="py-1.5 text-right font-medium">Latency</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#5ce1ff]/10">
+                <tbody className="divide-y divide-white/[0.05] font-mono text-[11px]">
                   {stats.recentLogs.map((log) => (
-                    <tr key={log.id} className="text-[#cceeff]">
-                      <td className="py-1.5 pr-2 text-[#6daec2]">
+                    <tr key={log.id} className="text-[#d4d4d2]">
+                      <td className="py-1.5 pr-2 text-[#8e8e8b]">
                         {new Date(log.timestamp).toLocaleTimeString()}
                       </td>
                       <td className="py-1.5 pr-2 uppercase">{log.source}</td>
@@ -290,7 +290,7 @@ export default function StatisticsPage() {
                         {log.provider}/{log.model}
                       </td>
                       <td className="py-1.5 pr-2 text-right">{log.tokens}</td>
-                      <td className="py-1.5 text-right text-[#8ef2ff]">{log.latencyMs}ms</td>
+                      <td className="py-1.5 text-right text-[#f0a58d]">{log.latencyMs}ms</td>
                     </tr>
                   ))}
                 </tbody>

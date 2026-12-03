@@ -1,10 +1,9 @@
 import React, { useState, useRef, useEffect } from 'react';
 import {
-  Send,
+  ArrowUp,
   Mic,
   MicOff,
   Volume2,
-  VolumeX,
   Trash2,
   Brain,
   Wrench,
@@ -13,17 +12,17 @@ import {
   Check,
   Radio,
   Square,
-  ChevronDown,
-  ChevronUp,
+  Plus,
 } from 'lucide-react';
 import ModelSelector from './ModelSelector';
+import { JarvisStarburst } from './WorkspaceSidebar';
 
 function formatInline(text) {
   const parts = String(text || '').split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
   return parts.map((part, i) => {
     if (part.startsWith('**') && part.endsWith('**')) {
       return (
-        <strong key={i} className="font-semibold text-[#e6f9ff]">
+        <strong key={i} className="font-semibold text-white">
           {part.slice(2, -2)}
         </strong>
       );
@@ -32,37 +31,37 @@ function formatInline(text) {
       return (
         <code
           key={i}
-          className="px-1.5 py-0.5 rounded bg-[#041d2b] border border-[#5ce1ff]/25 font-mono-hud text-[12px] text-[#8ef2ff]"
+          className="px-1.5 py-0.5 rounded bg-[#2d2d2b] border border-white/10 font-mono text-[12.5px] text-[#f0a58d]"
         >
           {part.slice(1, -1)}
         </code>
       );
     }
-    return part;
+    return <React.Fragment key={i}>{part}</React.Fragment>;
   });
 }
 
 function CodeBlock({ lang, code }) {
   const [copied, setCopied] = useState(false);
   const handleCopy = () => {
-    navigator.clipboard?.writeText(code).catch(() => {});
+    navigator.clipboard?.writeText(code);
     setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
+    setTimeout(() => setCopied(false), 1600);
   };
   return (
-    <div className="my-2 rounded border border-[#5ce1ff]/25 bg-[#01090f] overflow-hidden">
-      <div className="flex items-center justify-between px-3 py-1 bg-[#031622] border-b border-[#5ce1ff]/20 text-[10px] font-mono-hud text-[#7ab8cc]">
+    <div className="my-3 rounded-xl border border-white/10 bg-[#161615] overflow-hidden">
+      <div className="flex items-center justify-between px-3.5 py-1.5 bg-[#1e1e1d] border-b border-white/[0.06] text-[11px] font-mono text-[#9b9b99]">
         <span>{lang || 'code'}</span>
         <button
           type="button"
           onClick={handleCopy}
-          className="inline-flex items-center gap-1 text-[#8ef2ff] hover:text-white cursor-pointer"
+          className="flex items-center gap-1 text-[#b4b4b2] hover:text-white cursor-pointer"
         >
-          {copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-          {copied ? 'COPIED' : 'COPY'}
+          {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+          {copied ? 'Copied' : 'Copy'}
         </button>
       </div>
-      <pre className="p-3 overflow-x-auto text-xs font-mono-hud text-[#d4f5ff] leading-relaxed">
+      <pre className="p-3.5 overflow-x-auto text-[12.5px] font-mono text-[#e5e5e3] leading-relaxed">
         <code>{code}</code>
       </pre>
     </div>
@@ -72,41 +71,54 @@ function CodeBlock({ lang, code }) {
 function MarkdownContent({ content }) {
   const segments = String(content || '').split(/(```[\s\S]*?```)/g);
   return (
-    <div className="space-y-1.5 text-sm leading-relaxed">
+    <div className="space-y-2.5">
       {segments.map((seg, idx) => {
         if (seg.startsWith('```') && seg.endsWith('```')) {
           const inner = seg.slice(3, -3);
-          const nlIdx = inner.indexOf('\n');
-          const lang = nlIdx >= 0 ? inner.slice(0, nlIdx).trim() : '';
-          const code = nlIdx >= 0 ? inner.slice(nlIdx + 1) : inner;
+          const nl = inner.indexOf('\n');
+          const lang = nl > -1 ? inner.slice(0, nl).trim() : '';
+          const code = nl > -1 ? inner.slice(nl + 1) : inner;
           return <CodeBlock key={idx} lang={lang} code={code} />;
         }
 
         const lines = seg.split('\n');
         return (
-          <div key={idx} className="space-y-1">
-            {lines.map((line, lIdx) => {
+          <div key={idx} className="space-y-1.5">
+            {lines.map((line, li) => {
               const trimmed = line.trim();
-              if (!trimmed) return <div key={lIdx} className="h-1.5" />;
-              if (/^#{1,3}\s+/.test(trimmed)) {
+              if (!trimmed) return <div key={li} className="h-1" />;
+              if (/^###\s+/.test(trimmed)) {
                 return (
-                  <div
-                    key={lIdx}
-                    className="font-orbitron text-xs tracking-wider text-[#9ef2ff] pt-1"
-                  >
-                    {formatInline(trimmed.replace(/^#{1,3}\s+/, ''))}
+                  <h4 key={li} className="text-[14px] font-semibold text-white pt-1">
+                    {formatInline(trimmed.replace(/^###\s+/, ''))}
+                  </h4>
+                );
+              }
+              if (/^##\s+/.test(trimmed)) {
+                return (
+                  <h3 key={li} className="text-[15.5px] font-semibold text-white pt-1.5">
+                    {formatInline(trimmed.replace(/^##\s+/, ''))}
+                  </h3>
+                );
+              }
+              if (/^[-*•]\s+/.test(trimmed)) {
+                return (
+                  <div key={li} className="flex items-start gap-2 pl-1">
+                    <span className="text-[#d97757] mt-[2px]">•</span>
+                    <span>{formatInline(trimmed.replace(/^[-*•]\s+/, ''))}</span>
                   </div>
                 );
               }
-              if (/^[-*]\s+/.test(trimmed)) {
+              if (/^\d+\.\s+/.test(trimmed)) {
+                const m = trimmed.match(/^(\d+\.)\s+(.*)$/);
                 return (
-                  <div key={lIdx} className="flex gap-2 pl-1">
-                    <span className="text-[#6ce5ff]">•</span>
-                    <span>{formatInline(trimmed.replace(/^[-*]\s+/, ''))}</span>
+                  <div key={li} className="flex items-start gap-2 pl-1">
+                    <span className="font-mono text-xs text-[#d97757] mt-[2px]">{m[1]}</span>
+                    <span>{formatInline(m[2])}</span>
                   </div>
                 );
               }
-              return <p key={lIdx}>{formatInline(line)}</p>;
+              return <p key={li}>{formatInline(line)}</p>;
             })}
           </div>
         );
@@ -116,10 +128,22 @@ function MarkdownContent({ content }) {
 }
 
 const QUICK_PROMPTS = [
-  { label: 'Code with Claude', text: 'Use Claude Code to ' },
-  { label: 'Open Browser', text: 'Open https://github.com in the browser and summarize what you see.' },
-  { label: 'Launch App', text: 'Open VS Code for me.' },
-  { label: 'Run Parallel Tasks', text: 'Run two parallel background tasks: 1) ' },
+  {
+    label: 'Code with Claude',
+    text: 'Use Claude Code in the background to inspect this project and summarize improvements.',
+  },
+  {
+    label: 'Open Browser',
+    text: 'Open https://github.com/mark816p/Ultimate-Jarvis in the controlled browser and summarize it.',
+  },
+  {
+    label: 'Connect MCP',
+    text: 'List my MCP servers or connect me to an active MCP integration.',
+  },
+  {
+    label: 'Run Parallel Tasks',
+    text: 'Run two parallel background AI tasks: one comparing Redis vs SQLite caching, and one drafting a 5-point productivity checklist.',
+  },
 ];
 
 export default function ChatPanel({
@@ -144,11 +168,24 @@ export default function ChatPanel({
 }) {
   const [input, setInput] = useState('');
   const [showTranscript, setShowTranscript] = useState(false);
+  const [showQuickMenu, setShowQuickMenu] = useState(false);
+  const quickRef = useRef(null);
   const endRef = useRef(null);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, sending]);
+
+  useEffect(() => {
+    if (!showQuickMenu) return;
+    const onDocClick = (e) => {
+      if (quickRef.current && !quickRef.current.contains(e.target)) {
+        setShowQuickMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [showQuickMenu]);
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -158,327 +195,364 @@ export default function ChatPanel({
     onSendMessage(clean);
   };
 
+  const handleKeyDown = (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      handleSubmit(e);
+    }
+  };
+
   const rollingEntries = wakeStatus?.rollingTranscript || [];
 
-  return (
-    <div className="flex-1 flex flex-col max-w-6xl w-full mx-auto px-3 sm:px-6 py-3 gap-3 overflow-hidden">
-      {/* Universal Model Selector (OpenCode + Gemini API dropdowns) */}
-      <ModelSelector
-        settings={settings}
-        models={models}
-        opencodeStatus={opencodeStatus}
-        onUpdateSettings={onUpdateSettings}
-        onRefreshModels={onRefreshModels}
-        refreshing={refreshingModels}
+  const renderComposer = (centered = false) => (
+    <form
+      onSubmit={handleSubmit}
+      className={`workspace-composer w-full px-4 pt-3.5 pb-2.5 transition-all ${
+        centered ? 'max-w-[680px]' : 'max-w-3xl mx-auto'
+      }`}
+    >
+      <textarea
+        rows={centered ? 2 : 1}
+        value={input}
+        onChange={(e) => setInput(e.target.value)}
+        onKeyDown={handleKeyDown}
+        placeholder="How can I help you today?"
+        className="w-full bg-transparent text-[15px] text-[#ececec] placeholder-[#8e8e8b] resize-none focus:outline-none leading-relaxed max-h-40"
       />
 
-      {/* Always-On Wake Word & Rolling Transcript Bar */}
-      <div className="rounded border border-[#5ce1ff]/25 bg-[#020f18]/85 px-3 py-1.5 text-[11px] font-mono-hud">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <Radio
-              className={`w-3.5 h-3.5 shrink-0 ${
-                wakeStatus?.enabled
-                  ? wakeStatus?.state === 'speaking'
-                    ? 'text-emerald-400 animate-pulse'
-                    : 'text-[#6ce5ff] animate-pulse'
-                  : 'text-[#6daec2]/50'
-              }`}
-            />
-            <span className="text-[10px] font-orbitron tracking-[0.14em] text-[#9de8ff] whitespace-nowrap">
-              WAKE ("JARVIS"):
-            </span>
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+        {/* Left Composer Controls */}
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <div ref={quickRef} className="relative">
             <button
               type="button"
-              onClick={onToggleWake}
-              className={`px-2 py-0.5 rounded border text-[10px] cursor-pointer transition-all ${
-                wakeStatus?.enabled
-                  ? 'border-[#6ce5ff]/60 bg-[#05293b] text-[#9ef5ff]'
-                  : 'border-[#5ce1ff]/20 bg-[#03121c] text-[#7ab8cc]'
-              }`}
+              onClick={() => setShowQuickMenu((v) => !v)}
+              title="Quick capabilities"
+              className="w-7 h-7 rounded-lg flex items-center justify-center text-[#b4b4b2] hover:text-white hover:bg-[#353533] transition-colors cursor-pointer"
             >
-              {wakeStatus?.enabled ? (wakeStatus?.state || 'LISTENING').toUpperCase() : 'OFF'}
+              <Plus className="w-4 h-4" />
             </button>
-            {wakeStatus?.device && (
-              <span className="hidden md:inline text-[10px] text-[#6daec2]/75 truncate max-w-[200px]">
-                {wakeStatus.device}
-              </span>
-            )}
-            {wakeStatus?.state === 'speaking' && (
-              <button
-                type="button"
-                onClick={onStopWakeSpeaking}
-                className="px-2 py-0.5 rounded border border-rose-400/50 bg-rose-950/50 text-rose-200 text-[10px] flex items-center gap-1 cursor-pointer"
+            {showQuickMenu && (
+              <div
+                className={`absolute left-0 z-40 w-56 rounded-xl bg-[#262625] border border-white/[0.12] shadow-2xl p-1.5 space-y-0.5 ${
+                  centered ? 'top-full mt-2' : 'bottom-full mb-2'
+                }`}
               >
-                <Square className="w-2.5 h-2.5" /> STOP
-              </button>
+                {QUICK_PROMPTS.map((qp) => (
+                  <button
+                    key={qp.label}
+                    type="button"
+                    onClick={() => {
+                      setInput(qp.text);
+                      setShowQuickMenu(false);
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-[#d4d4d2] hover:bg-[#353533] hover:text-white cursor-pointer"
+                  >
+                    {qp.label}
+                  </button>
+                ))}
+              </div>
             )}
           </div>
 
+          <div className="flex items-center bg-[#212120] border border-white/[0.06] rounded-lg p-0.5 text-[11px]">
+            {[
+              { id: 'auto', label: 'Auto' },
+              { id: 'opencode', label: 'OpenCode' },
+              { id: 'gemini', label: 'Gemini' },
+            ].map((mode) => (
+              <button
+                key={mode.id}
+                type="button"
+                onClick={() => onUpdateSettings({ provider: mode.id })}
+                className={`px-2 py-0.5 rounded-md transition-colors cursor-pointer ${
+                  (settings?.provider || 'auto') === mode.id
+                    ? 'bg-[#353533] text-[#ececec] font-medium'
+                    : 'text-[#8e8e8b] hover:text-[#d4d4d2]'
+                }`}
+              >
+                {mode.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowTranscript((v) => !v)}
+            className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] transition-colors cursor-pointer ${
+              showTranscript
+                ? 'bg-[#353533] text-[#ececec]'
+                : 'text-[#9b9b99] hover:text-[#ececec] hover:bg-[#353533]'
+            }`}
+            title="Show/hide headless wake word rolling transcript"
+          >
+            <Radio
+              className={`w-3 h-3 ${
+                wakeStatus?.enabled ? 'text-emerald-400' : 'text-[#7c7c7a]'
+              }`}
+            />
+            <span className="hidden sm:inline">Transcript ({rollingEntries.length})</span>
+          </button>
+        </div>
+
+        {/* Right Composer Controls: Model Picker, Mic, Send */}
+        <div className="flex items-center gap-1.5">
+          <ModelSelector
+            settings={settings}
+            models={models}
+            voices={voices}
+            opencodeStatus={opencodeStatus}
+            onUpdateSettings={onUpdateSettings}
+            onRefreshModels={onRefreshModels}
+            refreshing={refreshingModels}
+            popoverPlacement={centered ? 'bottom' : 'top'}
+          />
+
+          <button
+            type="button"
+            onClick={onToggleMic}
+            title="Dictate via Voice"
+            className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+              voiceState === 'listening'
+                ? 'bg-[#d97757]/25 text-[#f0a58d] ring-1 ring-[#d97757]'
+                : 'text-[#b4b4b2] hover:text-white hover:bg-[#353533]'
+            }`}
+          >
+            {voiceState === 'listening' ? (
+              <MicOff className="w-4 h-4" />
+            ) : (
+              <Mic className="w-4 h-4" />
+            )}
+          </button>
+
+          <button
+            type="submit"
+            disabled={!input.trim() || sending}
+            aria-label="Send message"
+            className={`w-8 h-8 rounded-lg flex items-center justify-center transition-all cursor-pointer ${
+              input.trim() && !sending
+                ? 'bg-[#d97757] hover:bg-[#e28567] text-white'
+                : 'bg-[#353533] text-[#7c7c7a] cursor-not-allowed'
+            }`}
+          >
+            <ArrowUp className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+    </form>
+  );
+
+  const renderRollingDrawer = (maxWidthClass) =>
+    showTranscript && (
+      <div
+        className={`${maxWidthClass} w-full mx-auto rounded-xl bg-[#1b1b1a] border border-white/[0.08] px-3.5 py-2.5 text-xs space-y-2`}
+      >
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2 text-[#b4b4b2]">
+            <Radio
+              className={`w-3.5 h-3.5 ${
+                wakeStatus?.enabled ? 'text-emerald-400 animate-pulse' : 'text-[#7c7c7a]'
+              }`}
+            />
+            <span>
+              Always-On Wake ("Jarvis"):{' '}
+              <strong className="text-[#ececec]">
+                {wakeStatus?.enabled ? (wakeStatus?.state || 'listening') : 'off'}
+              </strong>
+            </span>
+          </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setShowTranscript((v) => !v)}
-              className="flex items-center gap-1 text-[10px] text-[#8ad8ee] hover:text-white cursor-pointer"
+              onClick={onToggleWake}
+              className="px-2 py-0.5 rounded bg-[#2b2b2a] hover:bg-[#353533] text-[11px] text-[#ececec] cursor-pointer"
             >
-              <span>ROLLING TRANSCRIPT ({rollingEntries.length})</span>
-              {showTranscript ? (
-                <ChevronUp className="w-3 h-3" />
-              ) : (
-                <ChevronDown className="w-3 h-3" />
-              )}
+              {wakeStatus?.enabled ? 'Disable' : 'Enable'}
             </button>
             {rollingEntries.length > 0 && (
               <button
                 type="button"
                 onClick={onClearWakeTranscript}
-                className="text-[10px] text-[#7ab8cc]/75 hover:text-rose-300 cursor-pointer"
+                className="text-[11px] text-[#9b9b99] hover:text-rose-300 cursor-pointer"
               >
-                CLEAR
+                Clear
               </button>
             )}
           </div>
         </div>
-
-        {showTranscript && (
-          <div className="mt-2 pt-2 border-t border-[#5ce1ff]/15 flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
-            {rollingEntries.length === 0 ? (
-              <span className="text-[10px] text-[#6daec2]/65">
-                Listening continuously for ambient context. Say "Jarvis" anytime to jump in.
-              </span>
-            ) : (
-              rollingEntries.map((item) => (
-                <span
-                  key={item.id}
-                  className={`px-2 py-0.5 rounded border text-[10px] ${
-                    item.triggered
-                      ? 'border-[#6ce5ff]/55 bg-[#06293a] text-[#b8f4ff]'
-                      : 'border-[#5ce1ff]/20 bg-[#03141f] text-[#8ad8ee]/85'
-                  }`}
-                >
-                  <strong className="uppercase mr-1 text-[9px] text-[#6ce5ff]">
-                    {item.role}:
-                  </strong>
-                  {item.text}
-                </span>
-              ))
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Voice & Obsidian Status Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] font-mono-hud text-[#7ab8cc]">
-        <div className="flex items-center gap-3 flex-wrap">
-          <button
-            onClick={() => onUpdateSettings({ voiceAutoSpeak: !settings?.voiceAutoSpeak })}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded border border-[#5ce1ff]/25 bg-[#03121c]/70 hover:border-[#6ce5ff]/60 text-[#9de8ff] cursor-pointer"
-          >
-            {settings?.voiceAutoSpeak ? (
-              <Volume2 className="w-3.5 h-3.5 text-[#6ce5ff]" />
-            ) : (
-              <VolumeX className="w-3.5 h-3.5 text-[#7ab8cc]/60" />
-            )}
-            AUTO-SPEAK: {settings?.voiceAutoSpeak ? 'ON' : 'OFF'}
-          </button>
-
-          <div className="flex items-center gap-1.5">
-            <span className="text-[10px] text-[#7ab8cc]/75">VOICE:</span>
-            <select
-              value={settings?.voiceId || 'onwK4e9ZLuTAKqWW03F9'}
-              onChange={(e) => onUpdateSettings({ voiceId: e.target.value })}
-              className="bg-[#03131d] border border-[#5ce1ff]/25 rounded px-2 py-0.5 text-[11px] text-[#c8f3ff] focus:outline-none focus:border-[#6ce5ff]"
-            >
-              {(voices || []).map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.name} ({v.accent})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            <span className="text-[10px] text-[#7ab8cc]/75">CADENCE:</span>
-            <select
-              value={settings?.voicePreset || 'natural'}
-              onChange={(e) => onUpdateSettings({ voicePreset: e.target.value })}
-              className="bg-[#03131d] border border-[#5ce1ff]/25 rounded px-2 py-0.5 text-[11px] text-[#c8f3ff] focus:outline-none focus:border-[#6ce5ff]"
-            >
-              <option value="natural">Natural (Dynamic)</option>
-              <option value="cinematic">Cinematic (Dramatic)</option>
-              <option value="crisp">Crisp (Concise)</option>
-            </select>
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            <span className="text-[10px] text-[#7ab8cc]/75">
-              PACE {Number(settings?.voiceSpeed ?? 1.06).toFixed(2)}x:
+        <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto workspace-scroll">
+          {rollingEntries.length === 0 ? (
+            <span className="text-[11px] text-[#7c7c7a]">
+              Listening continuously for ambient context. Say "Jarvis" anytime to jump in.
             </span>
-            <input
-              type="range"
-              min="0.75"
-              max="1.20"
-              step="0.02"
-              value={settings?.voiceSpeed ?? 1.06}
-              onChange={(e) => onUpdateSettings({ voiceSpeed: Number(e.target.value) })}
-              className="w-20 accent-[#5ce1ff] cursor-pointer"
-            />
+          ) : (
+            rollingEntries.map((item) => (
+              <span
+                key={item.id}
+                className={`px-2 py-0.5 rounded-md border text-[11px] ${
+                  item.triggered
+                    ? 'border-[#d97757]/50 bg-[#d97757]/15 text-[#f4d3c8]'
+                    : 'border-white/[0.08] bg-[#252524] text-[#b4b4b2]'
+                }`}
+              >
+                <strong className="uppercase mr-1 text-[10px] text-[#d97757]">
+                  {item.role}:
+                </strong>
+                {item.text}
+              </span>
+            ))
+          )}
+        </div>
+      </div>
+    );
+
+  // --- Empty State (Claude / ChatGPT Centered Greeting) ---
+  if (messages.length === 0 && !sending) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center px-4 py-8 overflow-y-auto workspace-scroll">
+        <div className="w-full max-w-[680px] flex flex-col items-center gap-6 -mt-8">
+          <div className="flex items-center gap-3.5 text-center">
+            <JarvisStarburst className="w-8 h-8 sm:w-9 sm:h-9 shrink-0" />
+            <h1 className="font-serif-display text-3xl sm:text-[42px] font-normal tracking-tight text-[#ececec]">
+              At your service, Sir
+            </h1>
+          </div>
+
+          {renderComposer(true)}
+          {renderRollingDrawer('max-w-[680px]')}
+
+          <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] text-[#8e8e8b]">
+            <span className="inline-flex items-center gap-1">
+              <Brain className="w-3.5 h-3.5 text-emerald-400" />
+              Obsidian Memory Active
+            </span>
+            <span>·</span>
+            <span>Say "Jarvis" anytime to speak or control the app</span>
           </div>
         </div>
+      </div>
+    );
+  }
 
+  // --- Active Conversation State ---
+  return (
+    <div className="flex-1 flex flex-col overflow-hidden">
+      {/* Subtle Top Utility Strip */}
+      <div className="flex items-center justify-between px-4 sm:px-6 py-2.5 border-b border-white/[0.06] text-xs text-[#9b9b99]">
         <div className="flex items-center gap-3">
-          <span className="flex items-center gap-1 text-[10px] text-emerald-300/80">
-            <Brain className="w-3.5 h-3.5" />
-            OBSIDIAN MEMORY ACTIVE
+          <span className="font-medium text-[#ececec]">Conversation</span>
+          <span className="hidden sm:inline-flex items-center gap-1 text-[11px] text-emerald-400/90">
+            <Brain className="w-3 h-3" />
+            Obsidian Memory
           </span>
-          {messages.length > 0 && (
+          {wakeStatus?.state === 'speaking' && (
             <button
-              onClick={onClearHistory}
-              className="flex items-center gap-1 px-2 py-1 rounded border border-rose-400/30 text-rose-300/80 hover:bg-rose-500/10 cursor-pointer text-[10px]"
+              type="button"
+              onClick={onStopWakeSpeaking}
+              className="px-2 py-0.5 rounded-md bg-rose-500/20 border border-rose-400/40 text-rose-200 text-[11px] flex items-center gap-1 cursor-pointer"
             >
-              <Trash2 className="w-3 h-3" />
-              CLEAR
+              <Square className="w-2.5 h-2.5" /> Stop Voice
             </button>
           )}
         </div>
-      </div>
 
-      {/* Chat Messages Area */}
-      <div className="flex-1 hud-panel rounded-md p-4 overflow-y-auto space-y-4 min-h-[260px]">
-        {messages.length === 0 ? (
-          <div className="h-full flex flex-col items-center justify-center text-center px-4 py-10">
-            <div className="font-orbitron text-lg tracking-[0.25em] text-[#8ef2ff] mb-2">
-              AT YOUR SERVICE, SIR.
-            </div>
-            <p className="text-sm text-[#7ab8cc]/80 max-w-md">
-              All systems operational. Select an OpenCode model or a Gemini API model above, or
-              leave routing on Auto. Conversations are continuously archived in your Obsidian memory
-              vault.
-            </p>
-          </div>
-        ) : (
-          messages.map((msg) => {
-            const isUser = msg.role === 'user';
-            return (
-              <div
-                key={msg.id}
-                className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
-              >
-                <div
-                  className={`max-w-[88%] sm:max-w-[78%] rounded-md px-4 py-2.5 text-sm leading-relaxed ${
-                    isUser
-                      ? 'bg-[#072b3d]/80 border border-[#6ce5ff]/40 text-[#e4f9ff] whitespace-pre-wrap'
-                      : 'bg-[#02111a]/90 border border-[#5ce1ff]/20 text-[#cceeff]'
-                  }`}
-                >
-                  {isUser ? msg.content : <MarkdownContent content={msg.content} />}
-                </div>
-                <div className="mt-1 flex flex-wrap items-center gap-2 text-[10px] font-mono-hud text-[#6daec2]/75">
-                  <span>{isUser ? 'USER' : 'J.A.R.V.I.S.'}</span>
-                  {msg.model && (
-                    <span className="px-1.5 py-0.5 rounded bg-[#041a26] border border-[#5ce1ff]/20 text-[#8ad8ee]">
-                      {msg.provider} · {msg.model}
-                    </span>
-                  )}
-                  {Array.isArray(msg.activeSkills) &&
-                    msg.activeSkills.map((sk) => (
-                      <span
-                        key={sk.id || sk.slug}
-                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-400/30 text-amber-200"
-                      >
-                        <Sparkles className="w-2.5 h-2.5" />/{sk.slug}
-                      </span>
-                    ))}
-                  {Array.isArray(msg.toolCalls) &&
-                    msg.toolCalls.map((tc, i) => (
-                      <span
-                        key={`${tc.name}-${i}`}
-                        title={tc.preview}
-                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-400/30 text-emerald-200"
-                      >
-                        <Wrench className="w-2.5 h-2.5" />
-                        {tc.server}:{tc.name}
-                      </span>
-                    ))}
-                  {msg.latencyMs && <span>{msg.latencyMs}ms</span>}
-                  {!isUser && (
-                    <button
-                      onClick={() => onSpeakText(msg.content)}
-                      title="Speak with ElevenLabs"
-                      className="text-[#6ce5ff] hover:text-white cursor-pointer"
-                    >
-                      <Volume2 className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
-                {msg.fallbackNotice && (
-                  <div className="mt-0.5 text-[10px] text-amber-300/80 font-mono-hud">
-                    {msg.fallbackNotice}
-                  </div>
-                )}
-              </div>
-            );
-          })
-        )}
-
-        {sending && (
-          <div className="flex items-center gap-2 text-xs font-orbitron tracking-[0.2em] text-[#6ce5ff] animate-pulse">
-            J.A.R.V.I.S. IS ANALYZING...
-          </div>
-        )}
-        <div ref={endRef} />
-      </div>
-
-      {/* Quick Capability Chips */}
-      <div className="flex flex-wrap items-center gap-1.5 px-1">
-        {QUICK_PROMPTS.map((qp) => (
-          <button
-            key={qp.label}
-            type="button"
-            onClick={() => setInput(qp.text)}
-            className="px-2.5 py-1 rounded-full border border-[#5ce1ff]/20 bg-[#03121b]/70 hover:border-[#6ce5ff]/55 text-[10px] font-mono-hud text-[#8ad8ee] hover:text-[#d6f6ff] transition-all cursor-pointer"
-          >
-            + {qp.label}
-          </button>
-        ))}
-      </div>
-
-      {/* Input Bar */}
-      <form onSubmit={handleSubmit} className="flex items-center gap-2">
         <button
           type="button"
-          onClick={onToggleMic}
-          title="Dictate via Voice"
-          className={`p-3 rounded-md border transition-all cursor-pointer ${
-            voiceState === 'listening'
-              ? 'border-[#6ce5ff] bg-[#00b4e6]/25 text-white shadow-[0_0_16px_rgba(92,225,255,0.5)]'
-              : 'border-[#5ce1ff]/30 bg-[#03131d] text-[#8ad8ee] hover:border-[#6ce5ff]'
-          }`}
+          onClick={onClearHistory}
+          className="flex items-center gap-1 px-2.5 py-1 rounded-lg hover:bg-[#2b2b2a] text-[#9b9b99] hover:text-rose-300 transition-colors cursor-pointer text-[11px]"
         >
-          {voiceState === 'listening' ? (
-            <MicOff className="w-4 h-4" />
-          ) : (
-            <Mic className="w-4 h-4" />
+          <Trash2 className="w-3 h-3" />
+          Clear chat
+        </button>
+      </div>
+
+      {/* Scrollable Message Thread */}
+      <div className="flex-1 overflow-y-auto workspace-scroll px-4 sm:px-6 py-6">
+        <div className="max-w-3xl mx-auto space-y-6">
+          {messages.map((msg) => {
+            const isUser = msg.role === 'user';
+            if (isUser) {
+              return (
+                <div key={msg.id} className="flex flex-col items-end">
+                  <div className="max-w-[85%] sm:max-w-[75%] rounded-2xl bg-[#2f2f2d] px-4 py-2.5 text-[14.5px] text-[#ececec] leading-relaxed whitespace-pre-wrap">
+                    {msg.content}
+                  </div>
+                </div>
+              );
+            }
+
+            return (
+              <div key={msg.id} className="flex items-start gap-3">
+                <div className="w-7 h-7 rounded-full bg-[#2a2a28] border border-white/[0.08] flex items-center justify-center shrink-0 mt-0.5">
+                  <JarvisStarburst className="w-4 h-4" />
+                </div>
+                <div className="flex-1 min-w-0 space-y-1.5">
+                  <div className="text-[14.5px] text-[#e5e5e3] leading-relaxed">
+                    <MarkdownContent content={msg.content} />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-[#8e8e8b]">
+                    {msg.model && (
+                      <span className="px-2 py-0.5 rounded-md bg-[#282827] border border-white/[0.07] text-[#b4b4b2] font-mono text-[10.5px]">
+                        {msg.provider} · {msg.model}
+                      </span>
+                    )}
+                    {Array.isArray(msg.activeSkills) &&
+                      msg.activeSkills.map((sk) => (
+                        <span
+                          key={sk.id || sk.slug}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/10 border border-amber-400/25 text-amber-200 text-[10.5px]"
+                        >
+                          <Sparkles className="w-2.5 h-2.5" />/{sk.slug}
+                        </span>
+                      ))}
+                    {Array.isArray(msg.toolCalls) &&
+                      msg.toolCalls.map((tc, i) => (
+                        <span
+                          key={`${tc.name}-${i}`}
+                          title={tc.preview}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-400/25 text-emerald-300 text-[10.5px]"
+                        >
+                          <Wrench className="w-2.5 h-2.5" />
+                          {tc.server}:{tc.name}
+                        </span>
+                      ))}
+                    {msg.latencyMs != null && msg.latencyMs > 0 && <span>{msg.latencyMs}ms</span>}
+                    <button
+                      type="button"
+                      onClick={() => onSpeakText(msg.content)}
+                      title="Speak with ElevenLabs"
+                      className="text-[#9b9b99] hover:text-[#ececec] cursor-pointer"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {msg.fallbackNotice && (
+                    <div className="text-[11px] text-amber-300/80">{msg.fallbackNotice}</div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+
+          {sending && (
+            <div className="flex items-center gap-3 text-sm text-[#b4b4b2]">
+              <div className="w-7 h-7 rounded-full bg-[#2a2a28] border border-white/[0.08] flex items-center justify-center">
+                <JarvisStarburst className="w-4 h-4 animate-spin" />
+              </div>
+              <span>Thinking...</span>
+            </div>
           )}
-        </button>
+          <div ref={endRef} />
+        </div>
+      </div>
 
-        <input
-          type="text"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder="Address J.A.R.V.I.S. (Enter to transmit)..."
-          className="flex-1 bg-[#03121b] border border-[#5ce1ff]/30 rounded-md px-4 py-2.5 text-sm text-[#dcf6ff] placeholder-[#5e96aa]/60 focus:outline-none focus:border-[#6ce5ff]"
-        />
-
-        <button
-          type="submit"
-          disabled={!input.trim() || sending}
-          className="px-4 py-2.5 rounded-md border border-[#6ce5ff]/60 bg-[#062a3d] hover:bg-[#093d57] text-[#b8f4ff] font-orbitron text-xs tracking-[0.16em] flex items-center gap-2 transition-all cursor-pointer disabled:opacity-45"
-        >
-          <Send className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">SEND</span>
-        </button>
-      </form>
+      {/* Bottom Sticky Composer */}
+      <div className="px-4 sm:px-6 pb-4 pt-2 space-y-2">
+        {renderRollingDrawer('max-w-3xl')}
+        {renderComposer(false)}
+      </div>
     </div>
   );
 }

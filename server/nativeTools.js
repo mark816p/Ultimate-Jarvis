@@ -1,8 +1,14 @@
+import fs from 'node:fs';
 import * as appControl from './appControlService.js';
 import * as browserControl from './browserControlService.js';
 import * as claudeCodeService from './claudeCodeService.js';
 import * as activeTasksManager from './activeTasksManager.js';
-import { getSettings } from './config.js';
+import * as mcpManager from './mcpManager.js';
+import * as skillsManager from './skillsManager.js';
+import * as taskScheduler from './taskScheduler.js';
+import * as obsidianMemory from './obsidianMemory.js';
+import { broadcastEvent } from './events.js';
+import { CHAT_HISTORY_FILE, JARVIS_VOICES, getSettings, saveSettings } from './config.js';
 
 /**
  * Native J.A.R.V.I.S. capabilities exposed alongside MCP tools to both Gemini and OpenCode models.
@@ -164,6 +170,158 @@ export function getNativeTools(dispatchAiTaskFn) {
         required: ['title', 'prompt'],
       },
     },
+    {
+      fnName: 'jarvis__navigate_tab',
+      serverId: 'native',
+      serverName: 'App UI',
+      toolName: 'navigate_tab',
+      description:
+        'Switch the J.A.R.V.I.S. interface to a specific tab or view (hud = Voice Orb, chat = Chat, active = Active Tasks, tasks = Tasks & Schedules, stats = Statistics, memory = Obsidian Memory Vault, tools = MCP Servers & Skills).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tab: {
+            type: 'string',
+            enum: ['hud', 'chat', 'active', 'tasks', 'stats', 'memory', 'tools'],
+            description: 'Target tab ID',
+          },
+          subTab: {
+            type: 'string',
+            enum: ['mcp', 'skills'],
+            description: 'Optional sub-tab when navigating to tools',
+          },
+        },
+        required: ['tab'],
+      },
+    },
+    {
+      fnName: 'jarvis__mcp_manage',
+      serverId: 'native',
+      serverName: 'MCP',
+      toolName: 'mcp_manage',
+      description:
+        'List, connect, disconnect, or add MCP servers (e.g., "connect me to Gmail MCP", "list MCP servers", "disconnect Notion").',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['list', 'connect', 'disconnect', 'add'],
+            description: 'Action to perform',
+          },
+          serverName: {
+            type: 'string',
+            description: 'MCP server name or partial match (e.g. "gmail", "github")',
+          },
+          transport: {
+            type: 'string',
+            enum: ['stdio', 'http'],
+            description: 'Transport for adding a new MCP server',
+          },
+          command: { type: 'string', description: 'Command when adding a stdio server' },
+          args: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Command args when adding a stdio server',
+          },
+          url: { type: 'string', description: 'Endpoint URL when adding an HTTP server' },
+        },
+        required: ['action'],
+      },
+    },
+    {
+      fnName: 'jarvis__skills_manage',
+      serverId: 'native',
+      serverName: 'Skills',
+      toolName: 'skills_manage',
+      description: 'List, enable, disable, pin, or unpin J.A.R.V.I.S. skills by name or slug.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['list', 'enable', 'disable', 'pin', 'unpin'],
+            description: 'Skill action',
+          },
+          skillName: { type: 'string', description: 'Skill name or slug to match' },
+        },
+        required: ['action'],
+      },
+    },
+    {
+      fnName: 'jarvis__tasks_manage',
+      serverId: 'native',
+      serverName: 'Tasks',
+      toolName: 'tasks_manage',
+      description:
+        'List, create, complete, reopen, enable, disable, run, or delete directive tasks and scheduled automations.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          kind: {
+            type: 'string',
+            enum: ['task', 'schedule'],
+            description: 'Whether operating on a to-do task or a scheduled automation',
+          },
+          action: {
+            type: 'string',
+            enum: ['list', 'create', 'complete', 'reopen', 'enable', 'disable', 'run', 'delete'],
+            description: 'Action to perform',
+          },
+          title: { type: 'string', description: 'Task title or schedule name (used for create or matching)' },
+          priority: { type: 'string', enum: ['low', 'medium', 'high'], description: 'Task priority' },
+          dueDate: { type: 'string', description: 'Optional due date (YYYY-MM-DD)' },
+          prompt: { type: 'string', description: 'Automation prompt for schedules' },
+          scheduleType: { type: 'string', enum: ['interval', 'daily', 'once'] },
+          intervalMinutes: { type: 'number' },
+          dailyTime: { type: 'string', description: 'HH:MM 24h time for daily schedules' },
+        },
+        required: ['kind', 'action'],
+      },
+    },
+    {
+      fnName: 'jarvis__memory_manage',
+      serverId: 'native',
+      serverName: 'Memory',
+      toolName: 'memory_manage',
+      description: 'List, search, read, write, or delete notes in the Obsidian Memory Vault.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['list', 'search', 'read', 'write', 'delete'],
+            description: 'Memory operation',
+          },
+          query: { type: 'string', description: 'Search query' },
+          path: { type: 'string', description: 'Note relative path (e.g. Memory/Facts.md)' },
+          content: { type: 'string', description: 'Markdown content when writing a note' },
+        },
+        required: ['action'],
+      },
+    },
+    {
+      fnName: 'jarvis__settings_control',
+      serverId: 'native',
+      serverName: 'Settings',
+      toolName: 'settings_control',
+      description:
+        'Update J.A.R.V.I.S. settings via speech or chat: switch provider (auto/opencode/gemini), model, voice (Daniel/George/Brian), auto-speak, voice speed/preset, wake word on/off, or clear chat history.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          provider: { type: 'string', enum: ['auto', 'opencode', 'gemini'] },
+          opencodeModel: { type: 'string' },
+          geminiModel: { type: 'string' },
+          voiceName: { type: 'string', description: 'Voice name such as Daniel, George, or Brian' },
+          voiceAutoSpeak: { type: 'boolean' },
+          voiceSpeed: { type: 'number', description: 'Speech speed between 0.75 and 1.20' },
+          voicePreset: { type: 'string', enum: ['natural', 'cinematic', 'crisp'] },
+          wakeWordEnabled: { type: 'boolean' },
+          clearChat: { type: 'boolean', description: 'Set true to clear the current chat history' },
+        },
+      },
+    },
   ];
 }
 
@@ -231,6 +389,286 @@ export async function executeNativeTool(fnName, args = {}, dispatchAiTaskFn) {
         serverName: 'Parallel AI',
         toolName: 'dispatch_parallel_task',
         output: JSON.stringify(res),
+      };
+    }
+    case 'jarvis__navigate_tab': {
+      const tab = String(args.tab || 'hud').toLowerCase();
+      const valid = ['hud', 'chat', 'active', 'tasks', 'stats', 'memory', 'tools'];
+      if (!valid.includes(tab)) {
+        throw new Error(`Invalid tab "${tab}". Valid tabs: ${valid.join(', ')}`);
+      }
+      const subTab = args.subTab === 'skills' ? 'skills' : args.subTab === 'mcp' ? 'mcp' : undefined;
+      broadcastEvent('ui_navigate', { tab, subTab });
+      return {
+        ok: true,
+        serverName: 'App UI',
+        toolName: 'navigate_tab',
+        output: JSON.stringify({ navigated: true, tab, subTab: subTab || null }),
+      };
+    }
+    case 'jarvis__mcp_manage': {
+      const action = String(args.action || 'list').toLowerCase();
+      const servers = mcpManager.listServers();
+      const findServer = (q) => {
+        const needle = String(q || '').trim().toLowerCase();
+        if (!needle) return null;
+        return (
+          servers.find((s) => s.id.toLowerCase() === needle) ||
+          servers.find((s) => s.name.toLowerCase() === needle) ||
+          servers.find((s) => s.name.toLowerCase().includes(needle))
+        );
+      };
+
+      if (action === 'list') {
+        return {
+          ok: true,
+          serverName: 'MCP',
+          toolName: 'mcp_manage',
+          output: JSON.stringify(
+            servers.map((s) => ({
+              id: s.id,
+              name: s.name,
+              transport: s.transport,
+              status: s.status,
+              toolCount: s.tools?.length || 0,
+            }))
+          ),
+        };
+      }
+
+      if (action === 'add') {
+        const added = mcpManager.addServer({
+          name: args.serverName,
+          transport: args.transport || (args.url ? 'http' : 'stdio'),
+          command: args.command,
+          args: args.args,
+          url: args.url,
+          enabled: true,
+        });
+        const connected = await mcpManager.connectServer(added.id);
+        return {
+          ok: true,
+          serverName: 'MCP',
+          toolName: 'mcp_manage',
+          output: JSON.stringify({ added: true, name: connected.name, status: connected.status, tools: connected.tools?.length || 0 }),
+        };
+      }
+
+      const target = findServer(args.serverName);
+      if (!target) {
+        if (action === 'connect' && (args.command || args.url)) {
+          const added = mcpManager.addServer({
+            name: args.serverName || 'Custom MCP',
+            transport: args.url ? 'http' : 'stdio',
+            command: args.command,
+            args: args.args,
+            url: args.url,
+            enabled: true,
+          });
+          const connected = await mcpManager.connectServer(added.id);
+          return {
+            ok: true,
+            serverName: 'MCP',
+            toolName: 'mcp_manage',
+            output: JSON.stringify({ addedAndConnected: true, name: connected.name, status: connected.status }),
+          };
+        }
+        return {
+          ok: false,
+          serverName: 'MCP',
+          toolName: 'mcp_manage',
+          output: JSON.stringify({
+            error: `No configured MCP server matching "${args.serverName || ''}".`,
+            configuredServers: servers.map((s) => ({ name: s.name, status: s.status })),
+            hint: 'Provide command or url to register it, or open MCP & Skills (tools tab) to configure.',
+          }),
+        };
+      }
+
+      if (action === 'connect') {
+        const res = await mcpManager.connectServer(target.id);
+        return {
+          ok: true,
+          serverName: 'MCP',
+          toolName: 'mcp_manage',
+          output: JSON.stringify({ connected: true, name: res.name, status: res.status, toolCount: res.tools?.length || 0 }),
+        };
+      }
+
+      if (action === 'disconnect') {
+        const res = await mcpManager.disconnectServer(target.id);
+        return {
+          ok: true,
+          serverName: 'MCP',
+          toolName: 'mcp_manage',
+          output: JSON.stringify({ disconnected: true, name: res.name, status: res.status }),
+        };
+      }
+
+      throw new Error(`Unsupported MCP action: ${action}`);
+    }
+    case 'jarvis__skills_manage': {
+      const action = String(args.action || 'list').toLowerCase();
+      const skills = skillsManager.listSkills();
+      if (action === 'list') {
+        return {
+          ok: true,
+          serverName: 'Skills',
+          toolName: 'skills_manage',
+          output: JSON.stringify(
+            skills.map((s) => ({ id: s.id, slug: s.slug, name: s.name, enabled: s.enabled, pinned: s.pinned }))
+          ),
+        };
+      }
+      const needle = String(args.skillName || '').trim().toLowerCase();
+      const target =
+        skills.find((s) => s.slug.toLowerCase() === needle || s.name.toLowerCase() === needle) ||
+        skills.find((s) => s.slug.toLowerCase().includes(needle) || s.name.toLowerCase().includes(needle));
+      if (!target) {
+        throw new Error(`No skill matching "${args.skillName || ''}" found.`);
+      }
+      const patch = {};
+      if (action === 'enable') patch.enabled = true;
+      else if (action === 'disable') patch.enabled = false;
+      else if (action === 'pin') {
+        patch.enabled = true;
+        patch.pinned = true;
+      } else if (action === 'unpin') patch.pinned = false;
+      const updated = skillsManager.setSkillState(target.id, patch);
+      return {
+        ok: true,
+        serverName: 'Skills',
+        toolName: 'skills_manage',
+        output: JSON.stringify({ name: updated.name, slug: updated.slug, enabled: updated.enabled, pinned: updated.pinned }),
+      };
+    }
+    case 'jarvis__tasks_manage': {
+      const kind = args.kind === 'schedule' ? 'schedule' : 'task';
+      const action = String(args.action || 'list').toLowerCase();
+      if (kind === 'task') {
+        const tasks = taskScheduler.listTasks();
+        if (action === 'list') {
+          return { ok: true, serverName: 'Tasks', toolName: 'tasks_manage', output: JSON.stringify(tasks) };
+        }
+        if (action === 'create') {
+          const created = taskScheduler.createTask({
+            title: args.title,
+            priority: args.priority || 'medium',
+            dueDate: args.dueDate || null,
+          });
+          broadcastEvent('tasks_updated', { kind: 'task', action: 'create' });
+          return { ok: true, serverName: 'Tasks', toolName: 'tasks_manage', output: JSON.stringify(created) };
+        }
+        const needle = String(args.title || '').trim().toLowerCase();
+        const match = tasks.find((t) => t.title.toLowerCase().includes(needle));
+        if (!match) throw new Error(`No task matching "${args.title || ''}" found.`);
+        if (action === 'complete') {
+          const upd = taskScheduler.updateTask(match.id, { status: 'done' });
+          broadcastEvent('tasks_updated', { kind: 'task', action: 'complete' });
+          return { ok: true, serverName: 'Tasks', toolName: 'tasks_manage', output: JSON.stringify(upd) };
+        }
+        if (action === 'reopen') {
+          const upd = taskScheduler.updateTask(match.id, { status: 'pending' });
+          broadcastEvent('tasks_updated', { kind: 'task', action: 'reopen' });
+          return { ok: true, serverName: 'Tasks', toolName: 'tasks_manage', output: JSON.stringify(upd) };
+        }
+        if (action === 'delete') {
+          const del = taskScheduler.deleteTask(match.id);
+          broadcastEvent('tasks_updated', { kind: 'task', action: 'delete' });
+          return { ok: true, serverName: 'Tasks', toolName: 'tasks_manage', output: JSON.stringify({ deleted: match.title, ...del }) };
+        }
+        throw new Error(`Unsupported task action: ${action}`);
+      } else {
+        const schedules = taskScheduler.listSchedules();
+        if (action === 'list') {
+          return { ok: true, serverName: 'Tasks', toolName: 'tasks_manage', output: JSON.stringify(schedules) };
+        }
+        if (action === 'create') {
+          const created = taskScheduler.createSchedule({
+            name: args.title,
+            prompt: args.prompt || args.title,
+            scheduleType: args.scheduleType || 'interval',
+            intervalMinutes: args.intervalMinutes || 60,
+            dailyTime: args.dailyTime || '09:00',
+          });
+          broadcastEvent('tasks_updated', { kind: 'schedule', action: 'create' });
+          return { ok: true, serverName: 'Tasks', toolName: 'tasks_manage', output: JSON.stringify(created) };
+        }
+        const needle = String(args.title || '').trim().toLowerCase();
+        const match = schedules.find((s) => s.name.toLowerCase().includes(needle));
+        if (!match) throw new Error(`No schedule matching "${args.title || ''}" found.`);
+        if (action === 'enable' || action === 'disable') {
+          const upd = taskScheduler.updateSchedule(match.id, { enabled: action === 'enable' });
+          broadcastEvent('tasks_updated', { kind: 'schedule', action });
+          return { ok: true, serverName: 'Tasks', toolName: 'tasks_manage', output: JSON.stringify(upd) };
+        }
+        if (action === 'run') {
+          const ran = await taskScheduler.runScheduleNow(match.id);
+          broadcastEvent('tasks_updated', { kind: 'schedule', action: 'run' });
+          return { ok: true, serverName: 'Tasks', toolName: 'tasks_manage', output: JSON.stringify(ran) };
+        }
+        if (action === 'delete') {
+          const del = taskScheduler.deleteSchedule(match.id);
+          broadcastEvent('tasks_updated', { kind: 'schedule', action: 'delete' });
+          return { ok: true, serverName: 'Tasks', toolName: 'tasks_manage', output: JSON.stringify({ deleted: match.name, ...del }) };
+        }
+        throw new Error(`Unsupported schedule action: ${action}`);
+      }
+    }
+    case 'jarvis__memory_manage': {
+      const action = String(args.action || 'list').toLowerCase();
+      if (action === 'list') {
+        return { ok: true, serverName: 'Memory', toolName: 'memory_manage', output: JSON.stringify(obsidianMemory.listNotes()) };
+      }
+      if (action === 'search') {
+        return { ok: true, serverName: 'Memory', toolName: 'memory_manage', output: JSON.stringify(obsidianMemory.searchNotes(args.query || '')) };
+      }
+      if (action === 'read') {
+        return { ok: true, serverName: 'Memory', toolName: 'memory_manage', output: JSON.stringify(obsidianMemory.readNote(args.path || 'Memory/Facts.md')) };
+      }
+      if (action === 'write') {
+        return { ok: true, serverName: 'Memory', toolName: 'memory_manage', output: JSON.stringify(obsidianMemory.writeNote(args.path, args.content || '')) };
+      }
+      if (action === 'delete') {
+        return { ok: true, serverName: 'Memory', toolName: 'memory_manage', output: JSON.stringify(obsidianMemory.deleteNote(args.path)) };
+      }
+      throw new Error(`Unsupported memory action: ${action}`);
+    }
+    case 'jarvis__settings_control': {
+      const patch = {};
+      if (args.provider) patch.provider = args.provider;
+      if (args.opencodeModel) patch.opencodeModel = args.opencodeModel;
+      if (args.geminiModel) patch.geminiModel = args.geminiModel;
+      if (args.voiceName) {
+        const needle = String(args.voiceName).trim().toLowerCase();
+        const foundVoice = JARVIS_VOICES.find((v) => v.name.toLowerCase().includes(needle));
+        if (foundVoice) patch.voiceId = foundVoice.id;
+      }
+      if (typeof args.voiceAutoSpeak === 'boolean') patch.voiceAutoSpeak = args.voiceAutoSpeak;
+      if (typeof args.voiceSpeed === 'number') {
+        patch.voiceSpeed = Math.min(1.2, Math.max(0.75, args.voiceSpeed));
+      }
+      if (args.voicePreset) patch.voicePreset = args.voicePreset;
+      if (typeof args.wakeWordEnabled === 'boolean') patch.wakeWordEnabled = args.wakeWordEnabled;
+
+      const updated = Object.keys(patch).length > 0 ? saveSettings(patch) : getSettings();
+      if ('wakeWordEnabled' in patch) {
+        const wakeMod = await import('./wakeWordService.js');
+        await wakeMod.applySettings(updated).catch(() => {});
+      }
+      if (Object.keys(patch).length > 0) {
+        broadcastEvent('settings_updated', updated);
+      }
+      if (args.clearChat) {
+        fs.writeFileSync(CHAT_HISTORY_FILE, '[]', 'utf8');
+        broadcastEvent('ui_action', { action: 'clear_chat' });
+        broadcastEvent('chat_updated', { source: 'tool', count: 0 });
+      }
+      return {
+        ok: true,
+        serverName: 'Settings',
+        toolName: 'settings_control',
+        output: JSON.stringify({ updated, clearedChat: Boolean(args.clearChat) }),
       };
     }
     default:

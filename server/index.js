@@ -130,6 +130,7 @@ app.put('/api/settings', async (req, res) => {
     await wakeWordService.applySettings(updated).catch(() => {});
   }
   res.json({ settings: updated });
+  broadcastEvent('settings_updated', updated);
 });
 
 // --- Chat & History ---
@@ -140,6 +141,8 @@ app.get('/api/chat/history', (_req, res) => {
 
 app.delete('/api/chat/history', (_req, res) => {
   writeChatHistory([]);
+  broadcastEvent('ui_action', { action: 'clear_chat' });
+  broadcastEvent('chat_updated', { source: 'api', count: 0 });
   res.json({ ok: true });
 });
 
