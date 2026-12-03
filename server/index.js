@@ -5,7 +5,6 @@ import cors from 'cors';
 import {
   ENV,
   DIST_DIR,
-  CHAT_HISTORY_FILE,
   JARVIS_VOICES,
   getSettings,
   saveSettings,
@@ -14,6 +13,8 @@ import { registerSseClient, broadcastEvent } from './events.js';
 import * as llmService from './llmService.js';
 import * as ttsService from './ttsService.js';
 import * as sttService from './sttService.js';
+import * as localSttService from './localSttService.js';
+import * as conversationStore from './conversationStore.js';
 import * as obsidianMemory from './obsidianMemory.js';
 import * as taskScheduler from './taskScheduler.js';
 import * as telemetry from './telemetry.js';
@@ -30,48 +31,8 @@ const app = express();
 app.use(cors());
 app.use(express.json({ limit: '15mb' }));
 
-function readChatHistory() {
-  try {
-    if (fs.existsSync(CHAT_HISTORY_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(CHAT_HISTORY_FILE, 'utf8'));
-      return Array.isArray(parsed) ? parsed : [];
-    }
-  } catch {}
-  return [];
-}
-
-function writeChatHistory(items) {
-  fs.writeFileSync(CHAT_HISTORY_FILE, JSON.stringify(items.slice(-80), null, 2), 'utf8');
-}
-
 function appendChatExchange(userText, result, source = 'chat') {
-  const history = readChatHistory();
-  const now = Date.now();
-  if (userText) {
-    history.push({
-      id: `${now}-u`,
-      role: 'user',
-      content: userText,
-      source,
-      timestamp: new Date(now).toISOString(),
-    });
-  }
-  history.push({
-    id: `${now}-a`,
-    role: 'assistant',
-    content: result.reply,
-    provider: result.provider,
-    model: result.model,
-    latencyMs: result.latencyMs,
-    tokens: result.tokens,
-    fallbackNotice: result.fallbackNotice || null,
-    activeSkills: result.activeSkills || [],
-    toolCalls: result.toolCalls || [],
-    source,
-    timestamp: new Date(now).toISOString(),
-  });
-  writeChatHistory(history);
-  broadcastEvent('chat_updated', { source, count: history.length });
+  conversationStore.appendExchange(userText, result, source);
 }
 
 // --- Telemetry & Events ---
@@ -81,6 +42,7 @@ app.get('/api/telemetry', (_req, res) => {
     system: telemetry.getLiveSystemMetrics(),
     opencode: llmService.getOpencodeStatus(),
     wake: wakeWordService.getStatus(),
+    stt: localSttService.getStatus(),
     settings: getSettings(),
   });
 });
@@ -104,7 +66,6 @@ app.get('/api/models', async (req, res) => {
     llmService.fetchOpencodeModels(forceRefresh),
   ]);
   const opencodeStatus = llmService.getOpencodeStatus();
-  broadcastEvent('opencode_status', opencodeStatus);
   res.json({
     gemini,
     opencode,
@@ -134,26 +95,76 @@ app.put('/api/settings', async (req, res) => {
   broadcastEvent('settings_updated', updated);
 });
 
-// --- Chat & History ---
+// --- Persistent Chat & Conversations ---
 
 app.get('/api/chat/history', (_req, res) => {
-  res.json({ messages: readChatHistory() });
+  const active = conversationStore.getActiveConversation();
+  res.json({
+    conversationId: active.id,
+    title: active.title,
+    summary: active.summary || '',
+    messages: active.messages || [],
+    conversations: conversationStore.listConversations(),
+  });
 });
 
 app.delete('/api/chat/history', (_req, res) => {
-  writeChatHistory([]);
-  broadcastEvent('ui_action', { action: 'clear_chat' });
-  broadcastEvent('chat_updated', { source: 'api', count: 0 });
+  conversationStore.clearActiveConversation();
   res.json({ ok: true });
+});
+
+app.get('/api/conversations', (_req, res) => {
+  const active = conversationStore.getActiveConversation();
+  res.json({
+    activeId: active.id,
+    conversations: conversationStore.listConversations(),
+  });
+});
+
+app.post('/api/conversations', (req, res) => {
+  const conv = conversationStore.createConversation(req.body?.title);
+  res.status(201).json({
+    conversation: conv,
+    conversations: conversationStore.listConversations(),
+  });
+});
+
+app.post('/api/conversations/:id/activate', (req, res) => {
+  try {
+    const conv = conversationStore.switchConversation(req.params.id);
+    res.json({
+      conversationId: conv.id,
+      title: conv.title,
+      summary: conv.summary || '',
+      messages: conv.messages || [],
+      conversations: conversationStore.listConversations(),
+    });
+  } catch (err) {
+    res.status(404).json({ error: err.message });
+  }
+});
+
+app.delete('/api/conversations/:id', (req, res) => {
+  try {
+    const active = conversationStore.deleteConversation(req.params.id);
+    res.json({
+      conversationId: active.id,
+      title: active.title,
+      messages: active.messages || [],
+      conversations: conversationStore.listConversations(),
+    });
+  } catch (err) {
+    res.status(404).json({ error: err.message });
+  }
 });
 
 app.post('/api/chat', async (req, res) => {
   try {
     const { messages, message, source = 'chat', overrideProvider, overrideModel } = req.body || {};
+    const ctx = conversationStore.getLlmContext(24);
     let msgList = Array.isArray(messages) ? messages : [];
     if (msgList.length === 0 && message) {
-      const history = readChatHistory().slice(-14).map((m) => ({ role: m.role, content: m.content }));
-      msgList = [...history, { role: 'user', content: String(message) }];
+      msgList = [...ctx.recentMessages, { role: 'user', content: String(message) }];
     }
 
     if (msgList.length === 0) {
@@ -163,7 +174,7 @@ app.post('/api/chat', async (req, res) => {
     const lastUser = [...msgList].reverse().find((m) => m.role === 'user');
     const reflexResult = lastUser?.content
       ? voiceReflexes.matchAndRunReflex(lastUser.content, {
-          clearHistoryFn: () => writeChatHistory([]),
+          clearHistoryFn: () => conversationStore.clearActiveConversation(),
         })
       : null;
 
@@ -179,14 +190,20 @@ app.post('/api/chat', async (req, res) => {
       return res.json(reflexResult);
     }
 
+    const extraSystemContext = ctx.summary
+      ? `# Earlier Conversation Summary (Persistent Thread: ${ctx.title})\n${ctx.summary}`
+      : '';
+
     const result = await llmService.chat({
       messages: msgList,
       source,
       overrideProvider,
       overrideModel,
+      extraSystemContext,
     });
 
     appendChatExchange(lastUser?.content || '', result, source);
+    conversationStore.maybeUpdateRollingSummary(llmService.runSmallTask).catch(() => {});
 
     res.json(result);
   } catch (err) {
@@ -624,6 +641,9 @@ async function gracefulExit(signal = 'SHUTDOWN') {
     wakeWordService.shutdown();
   } catch {}
   try {
+    localSttService.shutdown();
+  } catch {}
+  try {
     activeTasksManager.cancelAllRunning();
   } catch {}
   try {
@@ -656,13 +676,14 @@ if (fs.existsSync(DIST_DIR)) {
 
 app.listen(ENV.PORT, () => {
   console.log(`[JARVIS] Interface active at http://localhost:${ENV.PORT}`);
+  localSttService.init();
   llmService.fetchOpencodeModels(true).catch((err) => {
     console.warn('[OpenCode] Startup availability probe error:', err.message);
   });
   wakeWordService
     .init({
       onExchange: appendChatExchange,
-      getChatHistory: readChatHistory,
+      getChatHistory: () => conversationStore.getActiveConversation().messages || [],
     })
     .catch((err) => {
       console.warn('[WakeWord] Startup error:', err.message);

@@ -7,10 +7,12 @@ import { promisify } from 'node:util';
 import { getSettings } from './config.js';
 import { broadcastEvent } from './events.js';
 import * as sttService from './sttService.js';
+import * as localSttService from './localSttService.js';
 import * as ttsService from './ttsService.js';
 import * as llmService from './llmService.js';
 import * as obsidianMemory from './obsidianMemory.js';
 import * as voiceReflexes from './voiceReflexes.js';
+import * as conversationStore from './conversationStore.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -18,9 +20,9 @@ const SAMPLE_RATE = 16000;
 const FRAME_SAMPLES = 320; // 20ms @ 16kHz
 const FRAME_BYTES = FRAME_SAMPLES * 2; // 640 bytes (s16le mono)
 const PRE_ROLL_FRAMES = 20; // 400ms
-const SILENCE_HANGOVER_MS = 520;
-const MAX_SEGMENT_MS = 5500;
-const MIN_ACTIVE_SPEECH_MS = 180;
+const SILENCE_HANGOVER_MS = 380;
+const MAX_SEGMENT_MS = 5000;
+const MIN_ACTIVE_SPEECH_MS = 160;
 const ROLLING_WINDOW_MS = 3 * 60 * 1000;
 const AMBIENT_FRESHNESS_MS = 45 * 1000;
 const MAX_ROLLING_ENTRIES = 30;
@@ -121,6 +123,7 @@ export function getStatus() {
     followUpActive: Date.now() < state.followUpUntil,
     followUpUntil: state.followUpUntil || null,
     lastWakeAt: state.lastWakeAt,
+    stt: localSttService.getStatus(),
     rollingTranscript: getRollingTranscript(),
   };
 }
@@ -267,13 +270,12 @@ async function drainSttQueue() {
   try {
     while (sttQueue.length > 0) {
       const pcm = sttQueue.shift();
-      const wav = pcmToWav(pcm);
       if (state.enabled && !isSpeaking) {
         state.status = 'transcribing';
         emitStatus();
       }
       try {
-        const { transcript } = await sttService.transcribeAudio(wav.toString('base64'), 'audio/wav');
+        const { transcript } = await sttService.transcribePcm16k(pcm);
         const clean = String(transcript || '').trim();
         if (clean) {
           await handleTranscriptSegment(clean, { speak: true });
@@ -471,14 +473,13 @@ export async function handleTranscriptSegment(rawText, { speak = true } = {}) {
   emitStatus();
 
   try {
-    const history = callbacks.getChatHistory
-      ? callbacks
-          .getChatHistory()
-          .slice(-8)
-          .map((m) => ({ role: m.role, content: m.content }))
-      : [];
+    const ctx = conversationStore.getLlmContext(24);
+    const history = ctx.recentMessages;
 
-    let extraSystemContext = '';
+    const contextSections = [];
+    if (ctx.summary) {
+      contextSections.push(`# Earlier Conversation Summary (Persistent Thread: ${ctx.title})\n${ctx.summary}`);
+    }
     if (priorAmbient.length > 0) {
       const ambientBlock = priorAmbient
         .map((item) => {
@@ -492,19 +493,22 @@ export async function handleTranscriptSegment(rawText, { speak = true } = {}) {
         })
         .join('\n');
 
-      extraSystemContext = `# Recent Ambient Conversation Context (spoken within the last 45s right before the user addressed you)\n${ambientBlock}\n\nNote: Use this ambient context ONLY if the user's utterance refers to it (e.g., "that", "what command should we use", continuing the topic). Ignore it if unrelated.`;
+      contextSections.push(
+        `# Recent Ambient Conversation Context (spoken within the last 45s right before the user addressed you)\n${ambientBlock}\n\nNote: Use this ambient context ONLY if the user's utterance refers to it (e.g., "that", "what command should we use", continuing the topic). Ignore it if unrelated.`
+      );
     }
 
     const result = await llmService.chat({
       messages: [...history, { role: 'user', content: clean }],
       source: 'wake_voice',
-      extraSystemContext,
+      extraSystemContext: contextSections.join('\n\n'),
     });
 
     addRollingEntry({ text: result.reply, role: 'jarvis', triggered: true });
     if (callbacks.onExchange) {
       callbacks.onExchange(clean, result, 'wake_voice');
     }
+    conversationStore.maybeUpdateRollingSummary(llmService.runSmallTask).catch(() => {});
 
     const followSec = Math.max(0, Number(settings.wakeFollowUpSeconds ?? 15));
     state.followUpUntil = followSec > 0 ? Date.now() + followSec * 1000 : 0;

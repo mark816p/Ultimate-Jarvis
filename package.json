@@ -1,7 +1,7 @@
 {
   "name": "jarvis-assistant",
-  "version": "2.3.0",
-  "description": "J.A.R.V.I.S. AI Assistant with Unified Top Bar, 1:1 HUD Orb, Warm Dark Workspace, Instant Hybrid Voice + Reflexes, ElevenLabs Flash TTS, OpenCode + Gemini + Ollama, and Every-Turn Obsidian Memory",
+  "version": "2.4.0",
+  "description": "J.A.R.V.I.S. AI Assistant with Unified Top Bar, 1:1 HUD Orb, Warm Dark Workspace, Local faster-whisper + webrtcvad STT, ElevenLabs Flash TTS, Persistent Multi-Restart Conversations, and Obsidian Memory",
   "type": "module",
   "scripts": {
     "dev:client": "vite --config client/vite.config.js",

@@ -1,6 +1,5 @@
-import fs from 'node:fs';
-import { CHAT_HISTORY_FILE } from './config.js';
 import { broadcastEvent } from './events.js';
+import * as conversationStore from './conversationStore.js';
 
 const TAB_ROUTES = [
   { rx: /\b(memory|obsidian|vault|notes)\b/i, tab: 'memory', label: 'the Memory Vault' },
@@ -98,10 +97,8 @@ export function matchAndRunReflex(rawText, { clearHistoryFn } = {}) {
     if (clearHistoryFn) {
       clearHistoryFn();
     } else {
-      fs.writeFileSync(CHAT_HISTORY_FILE, '[]', 'utf8');
+      conversationStore.clearActiveConversation();
     }
-    broadcastEvent('ui_action', { action: 'clear_chat' });
-    broadcastEvent('chat_updated', { source: 'reflex', count: 0 });
     return {
       reply: 'Certainly, sir. I have cleared the slate for a fresh conversation.',
       provider: 'reflex',

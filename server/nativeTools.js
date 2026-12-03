@@ -718,9 +718,8 @@ export async function executeNativeTool(fnName, args = {}, dispatchAiTaskFn) {
         broadcastEvent('settings_updated', updated);
       }
       if (args.clearChat) {
-        fs.writeFileSync(CHAT_HISTORY_FILE, '[]', 'utf8');
-        broadcastEvent('ui_action', { action: 'clear_chat' });
-        broadcastEvent('chat_updated', { source: 'tool', count: 0 });
+        const convMod = await import('./conversationStore.js');
+        convMod.clearActiveConversation();
       }
       return {
         ok: true,

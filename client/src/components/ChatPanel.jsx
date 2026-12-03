@@ -162,6 +162,11 @@ const QUICK_PROMPTS = [
 
 export default function ChatPanel({
   messages,
+  conversations = [],
+  activeConversationId = 'main',
+  onSwitchConversation,
+  onCreateConversation,
+  onDeleteConversation,
   onSendMessage,
   onClearHistory,
   sending,
@@ -443,6 +448,23 @@ export default function ChatPanel({
             <span>·</span>
             <span>Say "Jarvis" anytime to speak or control the app</span>
           </div>
+
+          {conversations.length > 1 && (
+            <div className="flex items-center gap-2 text-xs text-[#9b9b99]">
+              <span>Thread:</span>
+              <select
+                value={activeConversationId}
+                onChange={(e) => onSwitchConversation?.(e.target.value)}
+                className="bg-[#282827] border border-white/[0.1] rounded-lg px-2.5 py-1 text-xs text-[#ececec] focus:outline-none focus:border-[#d97757]"
+              >
+                {conversations.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.title} ({c.messageCount})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -452,12 +474,38 @@ export default function ChatPanel({
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
       {/* Subtle Top Utility Strip */}
-      <div className="flex items-center justify-between px-4 sm:px-6 py-2.5 border-b border-white/[0.06] text-xs text-[#9b9b99]">
-        <div className="flex items-center gap-3">
-          <span className="font-medium text-[#ececec]">Conversation</span>
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-2.5 border-b border-white/[0.06] text-xs text-[#9b9b99]">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <select
+            value={activeConversationId}
+            onChange={(e) => onSwitchConversation?.(e.target.value)}
+            aria-label="Persistent conversation thread"
+            className="bg-[#282827] border border-white/[0.1] rounded-lg px-2.5 py-1 text-xs font-medium text-[#ececec] focus:outline-none focus:border-[#d97757] max-w-[240px]"
+          >
+            {conversations.length === 0 ? (
+              <option value={activeConversationId}>Main Conversation</option>
+            ) : (
+              conversations.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.title} ({c.messageCount})
+                </option>
+              ))
+            )}
+          </select>
+          {onCreateConversation && (
+            <button
+              type="button"
+              onClick={onCreateConversation}
+              title="New persistent conversation thread"
+              className="px-2 py-1 rounded-lg bg-[#282827] hover:bg-[#353533] border border-white/[0.08] text-[11px] text-[#f0a58d] inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Plus className="w-3 h-3" />
+              New
+            </button>
+          )}
           <span className="hidden sm:inline-flex items-center gap-1 text-[11px] text-emerald-400/90">
             <Brain className="w-3 h-3" />
-            Obsidian Memory
+            Persistent + Obsidian
           </span>
           {wakeStatus?.state === 'speaking' && (
             <button
@@ -470,14 +518,25 @@ export default function ChatPanel({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={onClearHistory}
-          className="flex items-center gap-1 px-2.5 py-1 rounded-lg hover:bg-[#2b2b2a] text-[#9b9b99] hover:text-rose-300 transition-colors cursor-pointer text-[11px]"
-        >
-          <Trash2 className="w-3 h-3" />
-          Clear chat
-        </button>
+        <div className="flex items-center gap-2">
+          {conversations.length > 1 && onDeleteConversation && (
+            <button
+              type="button"
+              onClick={() => onDeleteConversation(activeConversationId)}
+              className="px-2 py-1 rounded-lg hover:bg-[#2b2b2a] text-[#9b9b99] hover:text-rose-300 transition-colors cursor-pointer text-[11px]"
+            >
+              Delete thread
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClearHistory}
+            className="flex items-center gap-1 px-2.5 py-1 rounded-lg hover:bg-[#2b2b2a] text-[#9b9b99] hover:text-rose-300 transition-colors cursor-pointer text-[11px]"
+          >
+            <Trash2 className="w-3 h-3" />
+            Clear chat
+          </button>
+        </div>
       </div>
 
       {/* Scrollable Message Thread */}

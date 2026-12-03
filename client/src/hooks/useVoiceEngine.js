@@ -2,7 +2,7 @@ import { useState, useRef, useCallback, useEffect } from 'react';
 
 const BAR_COUNT = 35;
 const VAD_SPEECH_THRESHOLD = 0.028;
-const VAD_SILENCE_MS = 650;
+const VAD_SILENCE_MS = 480;
 const MAX_RECORD_MS = 25000;
 const WARM_MIC_IDLE_MS = 90000;
 

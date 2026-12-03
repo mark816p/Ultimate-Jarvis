@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import TopHudBar from './components/TopHudBar';
 import BottomHudBar from './components/BottomHudBar';
 import HudHome from './components/HudHome';
@@ -35,6 +35,8 @@ export default function App() {
   const [models, setModels] = useState({ gemini: [], opencode: [] });
   const [voices, setVoices] = useState([]);
   const [messages, setMessages] = useState([]);
+  const [conversations, setConversations] = useState([]);
+  const [activeConversationId, setActiveConversationId] = useState('main');
   const [sending, setSending] = useState(false);
   const [refreshingModels, setRefreshingModels] = useState(false);
   const [scheduleTick, setScheduleTick] = useState(0);
@@ -53,7 +55,11 @@ export default function App() {
     } catch {}
   }, []);
 
+  const modelsInFlightRef = useRef(false);
+
   const loadModels = useCallback(async (forceRefresh = false) => {
+    if (modelsInFlightRef.current && !forceRefresh) return;
+    modelsInFlightRef.current = true;
     setRefreshingModels(true);
     try {
       const res = await fetch(forceRefresh ? '/api/models?refresh=1' : '/api/models');
@@ -64,6 +70,7 @@ export default function App() {
         if (data.voices) setVoices(data.voices);
       }
     } finally {
+      modelsInFlightRef.current = false;
       setRefreshingModels(false);
     }
   }, []);
@@ -74,6 +81,8 @@ export default function App() {
       if (res.ok) {
         const hd = await res.json();
         setMessages(hd.messages || []);
+        if (hd.conversationId) setActiveConversationId(hd.conversationId);
+        if (Array.isArray(hd.conversations)) setConversations(hd.conversations);
       }
     } catch {}
   }, []);
@@ -93,6 +102,8 @@ export default function App() {
     if (hRes.ok) {
       const hd = await hRes.json();
       setMessages(hd.messages || []);
+      if (hd.conversationId) setActiveConversationId(hd.conversationId);
+      if (Array.isArray(hd.conversations)) setConversations(hd.conversations);
     }
     if (tRes.ok) {
       const td = await tRes.json();
@@ -126,13 +137,19 @@ export default function App() {
 
     // Server-Sent Events for OpenCode readiness, Wake Word, scheduled tasks, and Obsidian memory
     const es = new EventSource('/api/events');
+    let lastOpencodeStatus = null;
     es.addEventListener('opencode_status', (e) => {
       try {
         const status = JSON.parse(e.data);
         setOpencodeStatus(status);
-        if (status.status === 'ready' || status.status === 'unavailable') {
+        if (
+          lastOpencodeStatus !== null &&
+          lastOpencodeStatus !== status.status &&
+          (status.status === 'ready' || status.status === 'unavailable')
+        ) {
           loadModels(false);
         }
+        lastOpencodeStatus = status.status;
       } catch {}
     });
     es.addEventListener('wake_status', (e) => {
@@ -364,8 +381,42 @@ export default function App() {
   const runningTasksCount = activeTasks.filter((t) => t.status === 'running').length;
 
   const handleNewChat = async () => {
-    await handleClearHistory();
+    const res = await fetch('/api/conversations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setMessages([]);
+      if (data.conversation?.id) setActiveConversationId(data.conversation.id);
+      if (Array.isArray(data.conversations)) setConversations(data.conversations);
+    }
     setActiveTab('chat');
+  };
+
+  const handleSwitchConversation = async (id) => {
+    const res = await fetch(`/api/conversations/${encodeURIComponent(id)}/activate`, {
+      method: 'POST',
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setMessages(data.messages || []);
+      if (data.conversationId) setActiveConversationId(data.conversationId);
+      if (Array.isArray(data.conversations)) setConversations(data.conversations);
+    }
+  };
+
+  const handleDeleteConversation = async (id) => {
+    const res = await fetch(`/api/conversations/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setMessages(data.messages || []);
+      if (data.conversationId) setActiveConversationId(data.conversationId);
+      if (Array.isArray(data.conversations)) setConversations(data.conversations);
+    }
   };
 
   const isHud = activeTab === 'hud';
@@ -422,6 +473,11 @@ export default function App() {
         {activeTab === 'chat' && (
           <ChatPanel
             messages={messages}
+            conversations={conversations}
+            activeConversationId={activeConversationId}
+            onSwitchConversation={handleSwitchConversation}
+            onCreateConversation={handleNewChat}
+            onDeleteConversation={handleDeleteConversation}
             onSendMessage={handleSendMessage}
             onClearHistory={handleClearHistory}
             sending={sending}

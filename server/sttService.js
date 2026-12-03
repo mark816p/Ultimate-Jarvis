@@ -1,4 +1,5 @@
 import { ENV } from './config.js';
+import * as localSttService from './localSttService.js';
 
 /**
  * Rewrite common phonetic STT mishearings of "Jarvis" (e.g., Starbucks, Chavez, Jarves).
@@ -13,18 +14,30 @@ export function normalizeJarvisTranscript(text) {
     .trim();
 }
 
-/**
- * Transcribe spoken audio using Gemini multimodal audio input with hotword biasing toward "Jarvis".
- */
-export async function transcribeAudio(audioBase64, mimeType = 'audio/webm') {
-  if (!audioBase64 || typeof audioBase64 !== 'string') {
-    throw new Error('No audio data provided');
-  }
+function pcmToWav(pcmBuffer) {
+  const header = Buffer.alloc(44);
+  const dataLen = pcmBuffer.length;
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + dataLen, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(16000, 24);
+  header.writeUInt32LE(32000, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(dataLen, 40);
+  return Buffer.concat([header, pcmBuffer]);
+}
+
+async function transcribeWithGemini(audioBase64, mimeType = 'audio/webm') {
   if (!ENV.GEMINI_API_KEY) {
-    throw new Error('GEMINI_API_KEY is not configured for speech-to-text');
+    throw new Error('GEMINI_API_KEY is not configured for fallback speech-to-text');
   }
 
-  // Strip optional data URL prefix if present
   const cleanBase64 = audioBase64.replace(/^data:[^;]+;base64,/, '');
   const cleanMime = String(mimeType || 'audio/webm').split(';')[0].trim() || 'audio/webm';
 
@@ -79,10 +92,59 @@ export async function transcribeAudio(audioBase64, mimeType = 'audio/webm') {
         .trim() || '';
 
     if (!raw || raw.toUpperCase() === 'EMPTY') {
-      return { transcript: '' };
+      return { transcript: '', engine: 'gemini' };
     }
-    return { transcript: normalizeJarvisTranscript(raw) };
+    return { transcript: normalizeJarvisTranscript(raw), engine: 'gemini' };
   }
 
   throw lastErr || new Error('Speech-to-text failed');
+}
+
+/**
+ * Transcribe raw 16kHz s16le mono PCM directly via warm local faster-whisper + webrtcvad (~150ms),
+ * falling back to Gemini only if the local worker is unavailable.
+ */
+export async function transcribePcm16k(pcmBuffer) {
+  if (!pcmBuffer || pcmBuffer.length === 0) {
+    return { transcript: '', engine: 'faster-whisper', latencyMs: 0 };
+  }
+
+  if (localSttService.getStatus().ready) {
+    try {
+      const res = await localSttService.transcribePcm16k(pcmBuffer);
+      return {
+        ...res,
+        transcript: normalizeJarvisTranscript(res.transcript),
+      };
+    } catch (err) {
+      console.warn('[STT] Local PCM worker failed, falling back to Gemini:', err.message);
+    }
+  }
+
+  const wav = pcmToWav(pcmBuffer);
+  return await transcribeWithGemini(wav.toString('base64'), 'audio/wav');
+}
+
+/**
+ * Transcribe uploaded audio base64 (from browser MediaRecorder) via local faster-whisper first,
+ * falling back to Gemini only if local worker is unavailable.
+ */
+export async function transcribeAudio(audioBase64, mimeType = 'audio/webm') {
+  if (!audioBase64 || typeof audioBase64 !== 'string') {
+    throw new Error('No audio data provided');
+  }
+
+  if (localSttService.getStatus().ready) {
+    try {
+      const res = await localSttService.transcribeAudioBase64(audioBase64, mimeType);
+      return {
+        ...res,
+        transcript: normalizeJarvisTranscript(res.transcript),
+      };
+    } catch (err) {
+      console.warn('[STT] Local file worker failed, falling back to Gemini:', err.message);
+    }
+  }
+
+  return await transcribeWithGemini(audioBase64, mimeType);
 }
