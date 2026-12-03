@@ -1,15 +1,29 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Brain, FileText, Search, Save, Plus, FolderOpen } from 'lucide-react';
+
+function getTodayLogPath() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `Daily/${y}-${m}-${day}.md`;
+}
 
 export default function MemoryPage({ onMemoryEvent }) {
   const [vaultPath, setVaultPath] = useState('');
   const [notes, setNotes] = useState([]);
   const [query, setQuery] = useState('');
-  const [selectedPath, setSelectedPath] = useState('Memory/Facts.md');
+  const [selectedPath, setSelectedPath] = useState('Memory/Conversation-Memory.md');
   const [content, setContent] = useState('');
+  const [isDirty, setIsDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [newNoteName, setNewNoteName] = useState('');
+  const isDirtyRef = useRef(false);
+
+  useEffect(() => {
+    isDirtyRef.current = isDirty;
+  }, [isDirty]);
 
   const loadNotes = useCallback(async () => {
     const url = query.trim()
@@ -30,16 +44,16 @@ export default function MemoryPage({ onMemoryEvent }) {
       const data = await res.json();
       setSelectedPath(data.path);
       setContent(data.content);
+      setIsDirty(false);
     }
   }, []);
 
   useEffect(() => {
     loadNotes();
-  }, [loadNotes, onMemoryEvent]);
-
-  useEffect(() => {
-    loadNoteContent(selectedPath);
-  }, [selectedPath, loadNoteContent]);
+    if (!isDirtyRef.current) {
+      loadNoteContent(selectedPath);
+    }
+  }, [loadNotes, loadNoteContent, onMemoryEvent, selectedPath]);
 
   const handleSave = async () => {
     if (!selectedPath) return;
@@ -52,6 +66,7 @@ export default function MemoryPage({ onMemoryEvent }) {
         body: JSON.stringify({ path: selectedPath, content }),
       });
       if (res.ok) {
+        setIsDirty(false);
         setStatusMsg('Saved to Obsidian vault');
         loadNotes();
       }
@@ -79,11 +94,19 @@ export default function MemoryPage({ onMemoryEvent }) {
       await loadNotes();
       setSelectedPath(created.path);
       setContent(created.content);
+      setIsDirty(false);
     }
   };
 
+  const pinnedNotes = [
+    { label: 'Conversation Digest', path: 'Memory/Conversation-Memory.md' },
+    { label: 'Facts', path: 'Memory/Facts.md' },
+    { label: 'User Profile', path: 'Profile/User-Profile.md' },
+    { label: "Today's Log", path: getTodayLogPath() },
+  ];
+
   return (
-    <div className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 overflow-hidden flex flex-col gap-4">
+    <div className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 overflow-hidden flex flex-col gap-3.5">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
@@ -96,11 +119,27 @@ export default function MemoryPage({ onMemoryEvent }) {
             {vaultPath || 'Initializing vault...'}
           </p>
         </div>
-        {statusMsg && (
-          <span className="text-xs text-emerald-300 px-3 py-1 rounded-lg border border-emerald-400/30 bg-emerald-500/10">
-            {statusMsg}
-          </span>
-        )}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {pinnedNotes.map((pn) => (
+            <button
+              key={pn.path}
+              type="button"
+              onClick={() => loadNoteContent(pn.path)}
+              className={`px-2.5 py-1 rounded-lg text-xs border transition-colors cursor-pointer ${
+                selectedPath === pn.path
+                  ? 'border-[#d97757]/60 bg-[#353533] text-[#ececec]'
+                  : 'border-white/[0.08] bg-[#282827] text-[#9b9b99] hover:text-[#ececec]'
+              }`}
+            >
+              {pn.label}
+            </button>
+          ))}
+          {statusMsg && (
+            <span className="text-xs text-emerald-300 px-3 py-1 rounded-lg border border-emerald-400/30 bg-emerald-500/10">
+              {statusMsg}
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Main Split */}
@@ -164,7 +203,10 @@ export default function MemoryPage({ onMemoryEvent }) {
         {/* Editor */}
         <div className="lg:col-span-8 workspace-card p-3.5 flex flex-col gap-2.5 overflow-hidden">
           <div className="flex items-center justify-between border-b border-white/[0.08] pb-2.5">
-            <span className="font-mono text-xs text-[#d4d4d2]">{selectedPath}</span>
+            <span className="font-mono text-xs text-[#d4d4d2]">
+              {selectedPath}
+              {isDirty ? ' (unsaved edits)' : ''}
+            </span>
             <button
               onClick={handleSave}
               disabled={saving}
@@ -176,7 +218,10 @@ export default function MemoryPage({ onMemoryEvent }) {
           </div>
           <textarea
             value={content}
-            onChange={(e) => setContent(e.target.value)}
+            onChange={(e) => {
+              setContent(e.target.value);
+              setIsDirty(true);
+            }}
             className="flex-1 w-full bg-[#181817] border border-white/[0.08] rounded-lg p-3.5 text-xs sm:text-sm font-mono text-[#e5e5e3] leading-relaxed focus:outline-none focus:border-[#d97757] resize-none workspace-scroll"
           />
         </div>

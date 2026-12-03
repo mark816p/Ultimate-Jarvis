@@ -23,12 +23,34 @@ const opencodeProbeState = {
 };
 
 const FALLBACK_GEMINI_MODELS = [
-  { id: 'gemini-flash-lite-latest', name: 'Gemini Flash-Lite Latest', provider: 'gemini' },
   { id: 'gemini-flash-latest', name: 'Gemini Flash Latest', provider: 'gemini' },
+  { id: 'gemini-flash-lite-latest', name: 'Gemini Flash-Lite Latest', provider: 'gemini' },
   { id: 'gemini-pro-latest', name: 'Gemini Pro Latest', provider: 'gemini' },
   { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', provider: 'gemini' },
   { id: 'gemma-4-31b-it', name: 'Gemma 4 31B IT', provider: 'gemini' },
 ];
+
+/**
+ * Optional local Ollama auto-discovery (inspired by OpenJarvis & isair/jarvis).
+ */
+async function fetchOllamaModels() {
+  try {
+    const res = await fetch('http://127.0.0.1:11434/api/tags', {
+      signal: AbortSignal.timeout(600),
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return (data.models || []).map((m) => ({
+      id: `ollama/${m.name}`,
+      name: `Ollama · ${m.name}`,
+      group: 'Local Ollama',
+      order: 2,
+      provider: 'opencode',
+    }));
+  } catch {
+    return [];
+  }
+}
 
 export function getOpencodeStatus() {
   return {
@@ -221,18 +243,22 @@ export async function fetchOpencodeModels(forceRefresh = false) {
             : ''
         }`
       );
+      const ollamaModels = await fetchOllamaModels();
+      const combined = [...availableModels, ...ollamaModels];
+      opencodeModelsCache = { data: combined, fetchedAt: Date.now() };
       broadcastEvent('opencode_status', getOpencodeStatus());
-      return availableModels;
+      return combined;
     } catch (err) {
       console.warn('[LLM] Failed probing OpenCode models:', err.message);
-      opencodeModelsCache = { data: [], fetchedAt: Date.now() };
+      const ollamaModels = await fetchOllamaModels();
+      opencodeModelsCache = { data: ollamaModels, fetchedAt: Date.now() };
       opencodeProbeState.testedCount = 0;
-      opencodeProbeState.availableCount = 0;
-      opencodeProbeState.status = 'unavailable';
+      opencodeProbeState.availableCount = ollamaModels.length;
+      opencodeProbeState.status = ollamaModels.length > 0 ? 'ready' : 'unavailable';
       opencodeProbeState.lastError = err.message;
       opencodeProbeState.probedAt = Date.now();
       broadcastEvent('opencode_status', getOpencodeStatus());
-      return [];
+      return ollamaModels;
     } finally {
       opencodeProbeInFlight = null;
     }
@@ -251,7 +277,7 @@ const HEAVY_KEYWORDS =
 export function routeModel(userMessage, settings) {
   const mode = settings.provider || 'auto';
   if (mode === 'gemini') {
-    return { provider: 'gemini', model: settings.geminiModel || 'gemini-flash-lite-latest' };
+    return { provider: 'gemini', model: settings.geminiModel || 'gemini-flash-latest' };
   }
   if (mode === 'opencode') {
     return {
@@ -269,10 +295,10 @@ export function routeModel(userMessage, settings) {
       model: settings.opencodeModel || 'mimo-v2.6-flash-free',
     };
   }
-  return { provider: 'gemini', model: settings.geminiModel || 'gemini-flash-lite-latest' };
+  return { provider: 'gemini', model: settings.geminiModel || 'gemini-flash-latest' };
 }
 
-function buildSystemInstruction(memoryContext, skillsInfo) {
+function buildSystemInstruction(memoryContext, skillsInfo, { source = 'chat', extraSystemContext = '' } = {}) {
   const nowStr = new Date().toLocaleString('en-US', {
     weekday: 'long',
     year: 'numeric',
@@ -283,6 +309,14 @@ function buildSystemInstruction(memoryContext, skillsInfo) {
   });
   let prompt = `${JARVIS_SYSTEM_PROMPT}\n\nCurrent local date & time: ${nowStr}.`;
 
+  prompt += `\n\n# Identity & Voice Discipline
+- Your name is strictly **J.A.R.V.I.S.** (Just A Rather Very Intelligent System). Never refer to yourself as Starbucks, Chavez, Gemini, Claude, or any other name under any circumstance.
+- If a user says "Jarvis" and an ambient snippet contains noise or unrelated words (such as coffee shops or background chatter), do NOT adopt those words as your name or assume they were meant for you unless the user explicitly asks about them.`;
+
+  if (source === 'voice' || source === 'wake_voice') {
+    prompt += `\n- Because this is a **spoken voice interaction**, keep your reply natural, crisp, and conversational (1 to 3 concise sentences unless detailed steps or code were explicitly asked for). Avoid markdown tables or heavy formatting when speaking.`;
+  }
+
   prompt += `\n\n# App Control Capabilities
 - You can directly control the entire J.A.R.V.I.S. application via your native \`jarvis__*\` tools whenever requested by voice or text:
   - Navigate tabs (\`jarvis__navigate_tab\`: \`hud\`, \`chat\`, \`active\`, \`tasks\`, \`stats\`, \`memory\`, \`tools\`).
@@ -291,7 +325,7 @@ function buildSystemInstruction(memoryContext, skillsInfo) {
   - Create, list, complete, run, or delete tasks & scheduled automations (\`jarvis__tasks_manage\`).
   - Search, read, write, or delete Obsidian Memory Vault notes (\`jarvis__memory_manage\`).
   - Change active AI provider/models, ElevenLabs voice/speed/preset, auto-speak, wake word on/off, or clear chat history (\`jarvis__settings_control\`).
-  - Launch/close Windows desktop apps, automate Chrome/Edge via Playwright, and dispatch Claude Code or parallel AI tasks.
+  - Get live weather (\`jarvis__get_weather\`), look up factual info (\`jarvis__web_search_info\`), inspect real host diagnostics (\`jarvis__system_diagnostics\`), read/write clipboard (\`jarvis__clipboard_manage\`), launch/close Windows apps, automate Chrome/Edge via Playwright, and dispatch Claude Code or parallel AI tasks.
 
 # Grounding & Reality Rules
 - Maintain your calm, polite, articulate, subtly British J.A.R.V.I.S. demeanor, while staying **100% grounded in the real world**.
@@ -301,6 +335,10 @@ function buildSystemInstruction(memoryContext, skillsInfo) {
 
   if (memoryContext && memoryContext.trim()) {
     prompt += `\n\n# Persistent Obsidian Memory Context\nAnswer from these real remembered details about the user when relevant:\n\n${memoryContext}`;
+  }
+
+  if (extraSystemContext && extraSystemContext.trim()) {
+    prompt += `\n\n${extraSystemContext.trim()}`;
   }
 
   if (skillsInfo?.active?.length > 0) {
@@ -398,9 +436,9 @@ async function executeMcpToolCall(toolMap, fnName, args) {
 }
 
 async function callGemini({ model, systemInstruction, messages, mcpTools = [] }) {
-  const requested = (model || 'gemini-flash-lite-latest').replace(/^models\//, '');
+  const requested = (model || 'gemini-flash-latest').replace(/^models\//, '');
   const candidates = [requested];
-  for (const alt of ['gemini-flash-lite-latest', 'gemini-flash-latest']) {
+  for (const alt of ['gemini-flash-latest', 'gemini-flash-lite-latest']) {
     if (!candidates.includes(alt)) candidates.push(alt);
   }
 
@@ -637,6 +675,35 @@ export async function runSmallTask(prompt) {
   return result.text;
 }
 
+async function callOllama({ model, systemInstruction, messages }) {
+  const cleanModel = String(model || '').replace(/^ollama\//, '');
+  const res = await fetch('http://127.0.0.1:11434/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: cleanModel,
+      messages: [
+        { role: 'system', content: systemInstruction },
+        ...messages.map((m) => ({ role: m.role, content: String(m.content || '') })),
+      ],
+      temperature: 0.7,
+    }),
+    signal: AbortSignal.timeout(60000),
+  });
+  if (!res.ok) {
+    throw new Error(`Ollama ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  }
+  const data = await res.json();
+  const text = String(data.choices?.[0]?.message?.content || '').trim();
+  if (!text) throw new Error(`Empty completion from Ollama ${cleanModel}`);
+  return {
+    text,
+    tokens: data.usage?.total_tokens || Math.ceil((JSON.stringify(messages).length + text.length) / 4),
+    model: `ollama/${cleanModel}`,
+    toolCalls: [],
+  };
+}
+
 /**
  * Primary chat / voice / scheduler completion entry point with Obsidian Memory, Skills, and MCP tools.
  */
@@ -645,6 +712,7 @@ export async function chat({
   source = 'chat',
   overrideProvider = null,
   overrideModel = null,
+  extraSystemContext = '',
 }) {
   const settings = getSettings();
   const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
@@ -668,7 +736,10 @@ export async function chat({
     source === 'scheduler' || source === 'parallel_task'
       ? []
       : [...nativeTools.getNativeTools(dispatchParallelAiTask), ...mcpManager.getAllActiveTools()];
-  const systemInstruction = buildSystemInstruction(memoryContext, skillsInfo);
+  const systemInstruction = buildSystemInstruction(memoryContext, skillsInfo, {
+    source,
+    extraSystemContext,
+  });
 
   const t0 = Date.now();
   let actualProvider = chosen.provider;
@@ -676,7 +747,13 @@ export async function chat({
   let fallbackNotice = null;
 
   try {
-    if (chosen.provider === 'opencode') {
+    if (String(chosen.model || '').startsWith('ollama/')) {
+      result = await callOllama({
+        model: chosen.model,
+        systemInstruction,
+        messages,
+      });
+    } else if (chosen.provider === 'opencode') {
       result = await callOpencode({
         model: chosen.model,
         systemInstruction,
@@ -697,7 +774,7 @@ export async function chat({
       actualProvider = 'gemini';
       fallbackNotice = `OpenCode (${chosen.model}) unavailable — handled via Gemini fallback.`;
       result = await callGemini({
-        model: settings.geminiModel || 'gemini-flash-lite-latest',
+        model: settings.geminiModel || 'gemini-flash-latest',
         systemInstruction,
         messages,
         mcpTools,
@@ -726,7 +803,14 @@ export async function chat({
   });
 
   if (source !== 'scheduler' && lastUserMsg) {
-    obsidianMemory.extractAndStore(lastUserMsg, result.text, runSmallTask).catch(() => {});
+    obsidianMemory
+      .recordAndExtractTurn(
+        lastUserMsg,
+        result.text,
+        { source, model: result.model, toolCalls: result.toolCalls },
+        runSmallTask
+      )
+      .catch(() => {});
   }
 
   return {

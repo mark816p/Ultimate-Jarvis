@@ -1,8 +1,20 @@
 import { ENV } from './config.js';
 
 /**
- * Transcribe spoken audio using Gemini multimodal audio input.
- * Eliminates browser Web Speech API `network` errors across desktop/webview browsers.
+ * Rewrite common phonetic STT mishearings of "Jarvis" (e.g., Starbucks, Chavez, Jarves).
+ */
+export function normalizeJarvisTranscript(text) {
+  return String(text || '')
+    .trim()
+    .replace(
+      /^(hey|hi|hello|yo|ok|okay)?[\s,.-]*(starbucks|chavez|jarves|jarvish|j\.a\.r\.v\.i\.s\.?)\b/i,
+      (_m, prefix) => `${prefix ? `${prefix.trim()} ` : ''}Jarvis`
+    )
+    .trim();
+}
+
+/**
+ * Transcribe spoken audio using Gemini multimodal audio input with hotword biasing toward "Jarvis".
  */
 export async function transcribeAudio(audioBase64, mimeType = 'audio/webm') {
   if (!audioBase64 || typeof audioBase64 !== 'string') {
@@ -33,7 +45,7 @@ export async function transcribeAudio(audioBase64, mimeType = 'audio/webm') {
             role: 'user',
             parts: [
               {
-                text: 'Listen to the audio clip and output ONLY the exact words spoken by the user. If the clip is silent, static, or contains no intelligible human speech, output literally EMPTY. Never echo or repeat these instructions.',
+                text: 'Transcribe ONLY the exact words spoken in this audio clip (English or Hinglish). Important context: the speaker frequently addresses their AI assistant named "Jarvis" — never mishear "Jarvis" as "Starbucks", "Chavez", "Travis", or similar sounding words when the speaker is calling their assistant. If the clip is silent, background noise, or contains no intelligible human speech, output literally EMPTY. Never echo or repeat these instructions.',
               },
               {
                 inlineData: {
@@ -45,11 +57,11 @@ export async function transcribeAudio(audioBase64, mimeType = 'audio/webm') {
           },
         ],
         generationConfig: {
-          temperature: 0.1,
+          temperature: 0.05,
           maxOutputTokens: 512,
         },
       }),
-      signal: AbortSignal.timeout(25000),
+      signal: AbortSignal.timeout(20000),
     });
 
     if (!res.ok) {
@@ -69,7 +81,7 @@ export async function transcribeAudio(audioBase64, mimeType = 'audio/webm') {
     if (!raw || raw.toUpperCase() === 'EMPTY') {
       return { transcript: '' };
     }
-    return { transcript: raw };
+    return { transcript: normalizeJarvisTranscript(raw) };
   }
 
   throw lastErr || new Error('Speech-to-text failed');

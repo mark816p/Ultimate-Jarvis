@@ -15,7 +15,21 @@ import {
   Plus,
 } from 'lucide-react';
 import ModelSelector from './ModelSelector';
-import { JarvisStarburst } from './WorkspaceSidebar';
+
+function JarvisStarburst({ className = 'w-5 h-5' }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+      <g stroke="#d97757" strokeWidth="2.1" strokeLinecap="round">
+        <line x1="12" y1="2.5" x2="12" y2="21.5" />
+        <line x1="2.5" y1="12" x2="21.5" y2="12" />
+        <line x1="5.2" y1="5.2" x2="18.8" y2="18.8" />
+        <line x1="18.8" y1="5.2" x2="5.2" y2="18.8" />
+        <line x1="8.2" y1="3.4" x2="15.8" y2="20.6" />
+        <line x1="20.6" y1="8.2" x2="3.4" y2="15.8" />
+      </g>
+    </svg>
+  );
+}
 
 function formatInline(text) {
   const parts = String(text || '').split(/(\*\*[^*]+\*\*|`[^`]+`)/g);

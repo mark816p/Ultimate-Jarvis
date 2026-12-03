@@ -9,6 +9,8 @@ import { broadcastEvent } from './events.js';
 import * as sttService from './sttService.js';
 import * as ttsService from './ttsService.js';
 import * as llmService from './llmService.js';
+import * as obsidianMemory from './obsidianMemory.js';
+import * as voiceReflexes from './voiceReflexes.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -16,10 +18,11 @@ const SAMPLE_RATE = 16000;
 const FRAME_SAMPLES = 320; // 20ms @ 16kHz
 const FRAME_BYTES = FRAME_SAMPLES * 2; // 640 bytes (s16le mono)
 const PRE_ROLL_FRAMES = 20; // 400ms
-const SILENCE_HANGOVER_MS = 1100;
-const MAX_SEGMENT_MS = 8000;
-const MIN_ACTIVE_SPEECH_MS = 350;
+const SILENCE_HANGOVER_MS = 520;
+const MAX_SEGMENT_MS = 5500;
+const MIN_ACTIVE_SPEECH_MS = 180;
 const ROLLING_WINDOW_MS = 3 * 60 * 1000;
+const AMBIENT_FRESHNESS_MS = 45 * 1000;
 const MAX_ROLLING_ENTRIES = 30;
 const MAX_STT_QUEUE = 2;
 
@@ -77,6 +80,7 @@ function addRollingEntry({ text, role = 'ambient', triggered = false }) {
     text: String(text || '').trim(),
     role,
     triggered,
+    consumed: false,
   };
   rollingTranscript.push(entry);
   broadcastEvent('wake_transcript', {
@@ -172,6 +176,37 @@ function pcmToWav(pcmBuffer) {
   return Buffer.concat([header, pcmBuffer]);
 }
 
+/**
+ * Play a subtle 85ms two-note sci-fi chime (880Hz -> 1320Hz) for instant wake feedback.
+ */
+function playWakeEarcon() {
+  try {
+    const totalSamples = Math.floor(SAMPLE_RATE * 0.085);
+    const pcm = Buffer.alloc(totalSamples * 2);
+    const half = Math.floor(totalSamples / 2);
+    for (let i = 0; i < totalSamples; i++) {
+      const freq = i < half ? 880 : 1320;
+      const localIdx = i < half ? i : i - half;
+      const localLen = i < half ? half : totalSamples - half;
+      const env = Math.sin((Math.PI * localIdx) / Math.max(1, localLen));
+      const val = Math.round(Math.sin((2 * Math.PI * freq * i) / SAMPLE_RATE) * 5200 * env);
+      pcm.writeInt16LE(val, i * 2);
+    }
+    const wav = pcmToWav(pcm);
+    const earconPath = path.join(os.tmpdir(), `jarvis-earcon-${Date.now()}.wav`);
+    fs.writeFileSync(earconPath, wav);
+    const child = spawn('ffplay', ['-nodisp', '-autoexit', '-loglevel', 'quiet', earconPath], {
+      windowsHide: true,
+      stdio: 'ignore',
+    });
+    child.on('close', () => {
+      try {
+        if (fs.existsSync(earconPath)) fs.unlinkSync(earconPath);
+      } catch {}
+    });
+  } catch {}
+}
+
 function computeRms(frameBuf) {
   let sumSq = 0;
   for (let i = 0; i < frameBuf.length; i += 2) {
@@ -186,10 +221,10 @@ function buildWakeRegex(phrase) {
     .trim()
     .toLowerCase();
   if (!clean || clean === 'jarvis') {
-    return /\b(?:hey\s+|ok\s+|okay\s+|yo\s+)?(jarvis|j\.a\.r\.v\.i\.s\.?|jarves|jarvish)\b/i;
+    return /\b(?:(?:hey|hi|hello|ok|okay|yo)[\s,]+)?(jarvis|j\.a\.r\.v\.i\.s\.?|jarves|jarvish|chavez)\b/i;
   }
   const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`\\b(?:hey\\s+|ok\\s+|okay\\s+|yo\\s+)?(${escaped})\\b`, 'i');
+  return new RegExp(`\\b(?:(?:hey|hi|hello|ok|okay|yo)[\\s,]+)?(${escaped})\\b`, 'i');
 }
 
 function stripWakePhrase(text, phrase) {
@@ -198,6 +233,16 @@ function stripWakePhrase(text, phrase) {
     .replace(rx, '')
     .replace(/^[,.\s:;-]+/, '')
     .trim();
+}
+
+function isBareGreetingOrSummon(trailingText) {
+  const t = String(trailingText || '')
+    .replace(/[\s.!?,]+$/g, '')
+    .trim();
+  if (!t) return true;
+  return /^(hey|hi|hello|good\s+(?:morning|afternoon|evening)|you\s+there|are\s+you\s+there|sir)$/i.test(
+    t
+  );
 }
 
 function resetVadSegment() {
@@ -276,7 +321,7 @@ export async function playAudioBufferHeadless(audioBuffer) {
       } catch {}
       isSpeaking = false;
       echoCooldownUntil = Date.now() + 600;
-      const followSec = Math.max(0, Number(settings.wakeFollowUpSeconds ?? 12));
+      const followSec = Math.max(0, Number(settings.wakeFollowUpSeconds ?? 15));
       state.followUpUntil = followSec > 0 ? Date.now() + followSec * 1000 : 0;
       state.status = state.enabled ? 'listening' : 'stopped';
       emitStatus();
@@ -307,56 +352,77 @@ export function stopSpeaking() {
 }
 
 /**
- * Core wake word detection and rolling-transcript mid-conversation jumping pipeline.
+ * Core wake word detection, instant reflexes, and rolling-transcript mid-conversation jumping.
  */
 export async function handleTranscriptSegment(rawText, { speak = true } = {}) {
-  const clean = String(rawText || '').trim();
-  if (!clean) return { triggered: false, ignored: true };
+  const cleanRaw = String(rawText || '').trim();
+  if (!cleanRaw) return { triggered: false, ignored: true };
 
   const settings = getSettings();
   const wakePhrase = settings.wakeWordPhrase || 'jarvis';
   const wakeRx = buildWakeRegex(wakePhrase);
 
   // Fast stop-speaking voice command
-  if (/\b(jarvis\s+stop|stop\s+speaking|be\s+quiet|silence\s+jarvis)\b/i.test(clean)) {
+  if (/\b(jarvis\s+stop|stop\s+speaking|be\s+quiet|silence\s+jarvis)\b/i.test(cleanRaw)) {
     stopSpeaking();
-    addRollingEntry({ text: clean, role: 'user', triggered: true });
-    return { triggered: true, action: 'stopped_speaking', text: clean };
+    addRollingEntry({ text: cleanRaw, role: 'user', triggered: true });
+    return { triggered: true, action: 'stopped_speaking', text: cleanRaw };
   }
 
-  const matchedWake = wakeRx.test(clean);
+  const matchedWake = wakeRx.test(cleanRaw);
   const inFollowUp = Date.now() < state.followUpUntil;
 
   if (!matchedWake && !inFollowUp) {
-    const entry = addRollingEntry({ text: clean, role: 'ambient', triggered: false });
+    const entry = addRollingEntry({ text: cleanRaw, role: 'ambient', triggered: false });
     return { triggered: false, entry };
   }
 
   // Wake word triggered (or active follow-up window)!
+  const clean = sttService.normalizeJarvisTranscript(cleanRaw);
   state.lastWakeAt = new Date().toISOString();
-  const priorAmbient = getRollingTranscript().filter((e) => e.role === 'ambient');
-  addRollingEntry({ text: clean, role: 'user', triggered: true });
+
+  if (speak && settings.wakeHeadlessSpeak !== false) {
+    playWakeEarcon();
+  }
 
   const trailingText = matchedWake ? stripWakePhrase(clean, wakePhrase) : clean;
+  const bareGreeting = isBareGreetingOrSummon(trailingText);
 
-  // Bare wake word ("Jarvis" / "Hey Jarvis") with no prior ambient context -> instant crisp ack
-  if (!trailingText && priorAmbient.length === 0) {
-    const ackReply = 'Yes, sir? How may I assist?';
+  // Collect ONLY fresh, unconsumed ambient entries (<= 45s) unless this is a bare greeting/summon
+  const nowMs = Date.now();
+  const priorAmbient = bareGreeting
+    ? []
+    : rollingTranscript.filter(
+        (e) => e.role === 'ambient' && !e.consumed && nowMs - e.tsMs <= AMBIENT_FRESHNESS_MS
+      );
+  for (const e of priorAmbient) {
+    e.consumed = true;
+  }
+
+  addRollingEntry({ text: clean, role: 'user', triggered: true });
+
+  // Instant <50ms response for bare summons/greetings ("Jarvis", "Hi Jarvis", "Hey Jarvis")
+  if (bareGreeting) {
+    const ackReply = 'At your service, sir. How may I assist?';
     addRollingEntry({ text: ackReply, role: 'jarvis', triggered: true });
     const ackResult = {
       reply: ackReply,
       provider: 'system',
       model: 'wake-ack',
-      latencyMs: 0,
+      latencyMs: 1,
       tokens: 0,
       fallbackNotice: null,
       activeSkills: [],
       toolCalls: [],
     };
+    obsidianMemory.recordImmediateTurn(clean, ackReply, {
+      source: 'wake_voice',
+      model: 'wake-ack',
+    });
     if (callbacks.onExchange) {
       callbacks.onExchange(clean, ackResult, 'wake_voice');
     }
-    const followSec = Math.max(0, Number(settings.wakeFollowUpSeconds ?? 12));
+    const followSec = Math.max(0, Number(settings.wakeFollowUpSeconds ?? 15));
     state.followUpUntil = followSec > 0 ? Date.now() + followSec * 1000 : 0;
 
     if (speak && settings.wakeHeadlessSpeak !== false) {
@@ -370,6 +436,37 @@ export async function handleTranscriptSegment(rawText, { speak = true } = {}) {
     return { triggered: true, reply: ackReply, usedAmbientCount: 0, ackOnly: true };
   }
 
+  // Deterministic sub-10ms voice reflexes (tab switching, time/date, chat reset)
+  const reflexResult = voiceReflexes.matchAndRunReflex(clean);
+  if (reflexResult) {
+    addRollingEntry({ text: reflexResult.reply, role: 'jarvis', triggered: true });
+    obsidianMemory.recordImmediateTurn(clean, reflexResult.reply, {
+      source: 'wake_voice',
+      model: reflexResult.model,
+      toolCalls: reflexResult.toolCalls,
+    });
+    if (callbacks.onExchange && !reflexResult.toolCalls?.some((t) => t.name === 'settings_control')) {
+      callbacks.onExchange(clean, reflexResult, 'wake_voice');
+    }
+    const followSec = Math.max(0, Number(settings.wakeFollowUpSeconds ?? 15));
+    state.followUpUntil = followSec > 0 ? Date.now() + followSec * 1000 : 0;
+
+    if (speak && settings.wakeHeadlessSpeak !== false) {
+      try {
+        const audio = await ttsService.synthesizeSpeech(reflexResult.reply);
+        await playAudioBufferHeadless(audio);
+      } catch {}
+    }
+    return {
+      triggered: true,
+      reply: reflexResult.reply,
+      provider: reflexResult.provider,
+      model: reflexResult.model,
+      usedAmbientCount: 0,
+      reflex: true,
+    };
+  }
+
   state.status = 'thinking';
   emitStatus();
 
@@ -381,7 +478,7 @@ export async function handleTranscriptSegment(rawText, { speak = true } = {}) {
           .map((m) => ({ role: m.role, content: m.content }))
       : [];
 
-    let userTurnContent = clean;
+    let extraSystemContext = '';
     if (priorAmbient.length > 0) {
       const ambientBlock = priorAmbient
         .map((item) => {
@@ -395,14 +492,13 @@ export async function handleTranscriptSegment(rawText, { speak = true } = {}) {
         })
         .join('\n');
 
-      userTurnContent = `[Rolling Ambient Conversation Context — spoken right before the user addressed you]\n${ambientBlock}\n\n[Direct Wake Utterance]\n${clean}\n\n[Instruction: The user just jumped into this ongoing conversation and called your name. Use the rolling ambient conversation context above to answer directly, accurately, and concisely for spoken playback.]`;
-    } else {
-      userTurnContent = `${clean}\n\n[Instruction: Keep your response natural and concise for spoken voice playback unless detailed output is explicitly requested.]`;
+      extraSystemContext = `# Recent Ambient Conversation Context (spoken within the last 45s right before the user addressed you)\n${ambientBlock}\n\nNote: Use this ambient context ONLY if the user's utterance refers to it (e.g., "that", "what command should we use", continuing the topic). Ignore it if unrelated.`;
     }
 
     const result = await llmService.chat({
-      messages: [...history, { role: 'user', content: userTurnContent }],
+      messages: [...history, { role: 'user', content: clean }],
       source: 'wake_voice',
+      extraSystemContext,
     });
 
     addRollingEntry({ text: result.reply, role: 'jarvis', triggered: true });
@@ -410,7 +506,7 @@ export async function handleTranscriptSegment(rawText, { speak = true } = {}) {
       callbacks.onExchange(clean, result, 'wake_voice');
     }
 
-    const followSec = Math.max(0, Number(settings.wakeFollowUpSeconds ?? 12));
+    const followSec = Math.max(0, Number(settings.wakeFollowUpSeconds ?? 15));
     state.followUpUntil = followSec > 0 ? Date.now() + followSec * 1000 : 0;
 
     if (speak && settings.wakeHeadlessSpeak !== false) {

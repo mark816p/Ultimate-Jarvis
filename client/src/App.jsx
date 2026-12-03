@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Menu, Orbit } from 'lucide-react';
 import TopHudBar from './components/TopHudBar';
 import BottomHudBar from './components/BottomHudBar';
 import HudHome from './components/HudHome';
@@ -9,23 +8,11 @@ import StatisticsPage from './components/StatisticsPage';
 import MemoryPage from './components/MemoryPage';
 import McpSkillsPage from './components/McpSkillsPage';
 import ActiveTasksPage from './components/ActiveTasksPage';
-import WorkspaceSidebar from './components/WorkspaceSidebar';
 import { useVoiceEngine } from './hooks/useVoiceEngine';
-
-const TAB_TITLES = {
-  chat: 'Chat',
-  active: 'Active Tasks',
-  tasks: 'Tasks & Schedules',
-  memory: 'Obsidian Memory Vault',
-  stats: 'Statistics & Telemetry',
-  tools: 'MCP Servers & Skills',
-};
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('hud');
   const [toolsSubTab, setToolsSubTab] = useState('mcp');
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [telemetry, setTelemetry] = useState({ cpu: 0, ram: 0, netKbps: 0 });
   const [opencodeStatus, setOpencodeStatus] = useState({ status: 'ready' });
   const [wakeStatus, setWakeStatus] = useState({
@@ -381,26 +368,43 @@ export default function App() {
     setActiveTab('chat');
   };
 
-  if (activeTab === 'hud') {
-    return (
-      <div className="min-h-screen lg:h-screen flex flex-col hud-bg-canvas text-[#d4f5ff] lg:overflow-hidden">
-        <TopHudBar
-          activeTab={activeTab}
-          onSelectTab={setActiveTab}
-          voiceState={voiceState}
-          opencodeStatus={opencodeStatus}
-          wakeStatus={wakeStatus}
-          runningTasksCount={runningTasksCount}
-          onShutdown={handleShutdown}
-        />
+  const isHud = activeTab === 'hud';
 
-        {shutdownBanner && (
-          <div className="mx-auto mt-2 px-4 py-1.5 rounded border border-rose-400/40 bg-rose-950/60 text-rose-200 text-xs font-orbitron tracking-widest">
-            J.A.R.V.I.S. SHUTDOWN SEQUENCE INITIATED
-          </div>
-        )}
+  return (
+    <div
+      className={`min-h-screen lg:h-screen flex flex-col lg:overflow-hidden transition-colors duration-300 ease-out ${
+        isHud ? 'hud-bg-canvas text-[#d4f5ff]' : 'workspace-shell'
+      }`}
+    >
+      <TopHudBar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        onNewChat={handleNewChat}
+        onToggleWake={handleToggleWake}
+        voiceState={voiceState}
+        opencodeStatus={opencodeStatus}
+        wakeStatus={wakeStatus}
+        runningTasksCount={runningTasksCount}
+        onShutdown={handleShutdown}
+      />
 
-        <main className="flex-1 flex flex-col lg:overflow-hidden">
+      {shutdownBanner && (
+        <div
+          className={`mx-auto mt-2 px-4 py-1.5 rounded text-xs ${
+            isHud
+              ? 'border border-rose-400/40 bg-rose-950/60 text-rose-200 font-orbitron tracking-widest'
+              : 'rounded-lg border border-rose-500/40 bg-rose-950/60 text-rose-200'
+          }`}
+        >
+          J.A.R.V.I.S. SHUTDOWN SEQUENCE INITIATED
+        </div>
+      )}
+
+      <main
+        key={activeTab}
+        className="animate-tab-enter flex-1 flex flex-col min-h-0 lg:overflow-hidden"
+      >
+        {activeTab === 'hud' && (
           <HudHome
             voiceState={voiceState}
             transcript={transcript}
@@ -413,8 +417,47 @@ export default function App() {
             wakeStatus={wakeStatus}
             onToggleWake={handleToggleWake}
           />
-        </main>
+        )}
 
+        {activeTab === 'chat' && (
+          <ChatPanel
+            messages={messages}
+            onSendMessage={handleSendMessage}
+            onClearHistory={handleClearHistory}
+            sending={sending}
+            settings={settings}
+            models={models}
+            voices={voices}
+            opencodeStatus={opencodeStatus}
+            wakeStatus={wakeStatus}
+            onToggleWake={handleToggleWake}
+            onStopWakeSpeaking={handleStopWakeSpeaking}
+            onClearWakeTranscript={handleClearWakeTranscript}
+            onUpdateSettings={handleUpdateSettings}
+            onRefreshModels={() => loadModels(true)}
+            refreshingModels={refreshingModels}
+            voiceState={voiceState}
+            onToggleMic={startListening}
+            onSpeakText={speakText}
+          />
+        )}
+
+        {activeTab === 'active' && (
+          <ActiveTasksPage
+            tasks={activeTasks}
+            settings={settings}
+            onRefresh={loadActiveTasks}
+          />
+        )}
+        {activeTab === 'tasks' && <TasksPage onScheduleEvent={scheduleTick} />}
+        {activeTab === 'stats' && <StatisticsPage />}
+        {activeTab === 'memory' && <MemoryPage onMemoryEvent={memoryTick} />}
+        {activeTab === 'tools' && (
+          <McpSkillsPage onToolEvent={toolTick} initialSubTab={toolsSubTab} />
+        )}
+      </main>
+
+      {isHud && (
         <BottomHudBar
           telemetry={telemetry}
           waveformBars={waveformBars}
@@ -422,97 +465,7 @@ export default function App() {
           opencodeStatus={opencodeStatus}
           wakeStatus={wakeStatus}
         />
-      </div>
-    );
-  }
-
-  return (
-    <div className="min-h-screen lg:h-screen flex workspace-shell lg:overflow-hidden">
-      <WorkspaceSidebar
-        activeTab={activeTab}
-        onSelectTab={setActiveTab}
-        onNewChat={handleNewChat}
-        messages={messages}
-        runningTasksCount={runningTasksCount}
-        wakeStatus={wakeStatus}
-        onToggleWake={handleToggleWake}
-        telemetry={telemetry}
-        onShutdown={handleShutdown}
-        collapsed={sidebarCollapsed}
-        onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
-        mobileOpen={mobileSidebarOpen}
-        onCloseMobile={() => setMobileSidebarOpen(false)}
-      />
-
-      <div className="flex-1 flex flex-col min-w-0 lg:overflow-hidden">
-        {/* Compact Mobile Top Header */}
-        <header className="lg:hidden flex items-center justify-between px-3 py-2.5 border-b border-white/[0.08] bg-[#1b1b1a]">
-          <button
-            type="button"
-            onClick={() => setMobileSidebarOpen(true)}
-            className="p-1.5 rounded-lg text-[#c5c5c2] hover:bg-[#2b2b2a] cursor-pointer"
-            aria-label="Open menu"
-          >
-            <Menu className="w-5 h-5" />
-          </button>
-          <span className="font-serif-display text-base text-[#ececec]">
-            {TAB_TITLES[activeTab] || 'J.A.R.V.I.S.'}
-          </span>
-          <button
-            type="button"
-            onClick={() => setActiveTab('hud')}
-            className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#2b2b2a] border border-white/10 text-xs text-[#6ce5ff] cursor-pointer"
-          >
-            <Orbit className="w-3.5 h-3.5" />
-            Orb
-          </button>
-        </header>
-
-        {shutdownBanner && (
-          <div className="mx-auto mt-2 px-4 py-1.5 rounded-lg border border-rose-500/40 bg-rose-950/60 text-rose-200 text-xs">
-            J.A.R.V.I.S. shutdown sequence initiated...
-          </div>
-        )}
-
-        <main className="flex-1 flex flex-col min-w-0 lg:overflow-hidden">
-          {activeTab === 'chat' && (
-            <ChatPanel
-              messages={messages}
-              onSendMessage={handleSendMessage}
-              onClearHistory={handleClearHistory}
-              sending={sending}
-              settings={settings}
-              models={models}
-              voices={voices}
-              opencodeStatus={opencodeStatus}
-              wakeStatus={wakeStatus}
-              onToggleWake={handleToggleWake}
-              onStopWakeSpeaking={handleStopWakeSpeaking}
-              onClearWakeTranscript={handleClearWakeTranscript}
-              onUpdateSettings={handleUpdateSettings}
-              onRefreshModels={() => loadModels(true)}
-              refreshingModels={refreshingModels}
-              voiceState={voiceState}
-              onToggleMic={startListening}
-              onSpeakText={speakText}
-            />
-          )}
-
-          {activeTab === 'active' && (
-            <ActiveTasksPage
-              tasks={activeTasks}
-              settings={settings}
-              onRefresh={loadActiveTasks}
-            />
-          )}
-          {activeTab === 'tasks' && <TasksPage onScheduleEvent={scheduleTick} />}
-          {activeTab === 'stats' && <StatisticsPage />}
-          {activeTab === 'memory' && <MemoryPage onMemoryEvent={memoryTick} />}
-          {activeTab === 'tools' && (
-            <McpSkillsPage onToolEvent={toolTick} initialSubTab={toolsSubTab} />
-          )}
-        </main>
-      </div>
+      )}
     </div>
   );
 }

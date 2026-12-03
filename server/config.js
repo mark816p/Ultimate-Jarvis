@@ -83,7 +83,7 @@ Respond in clean, well-structured paragraphs or bullet points when appropriate. 
 const DEFAULT_SETTINGS = {
   provider: 'auto', // 'opencode' | 'gemini' | 'auto'
   opencodeModel: 'mimo-v2.6-flash-free',
-  geminiModel: 'gemini-flash-lite-latest',
+  geminiModel: 'gemini-flash-latest',
   voiceId: ENV.ELEVENLABS_VOICE_ID,
   voiceAutoSpeak: true,
   voiceSpeed: 1.06,
@@ -92,7 +92,7 @@ const DEFAULT_SETTINGS = {
   wakeWordEnabled: true,
   wakeWordPhrase: 'jarvis',
   wakeSensitivity: 450,
-  wakeFollowUpSeconds: 12,
+  wakeFollowUpSeconds: 15,
   wakeAudioDevice: '',
   wakeHeadlessSpeak: true,
 };
@@ -103,6 +103,9 @@ function normalizeSettings(obj) {
   const next = { ...DEFAULT_SETTINGS, ...obj };
   if (!['opencode', 'gemini', 'auto'].includes(next.provider)) {
     next.provider = next.provider && next.provider !== 'gemini' ? 'opencode' : 'auto';
+  }
+  if (next.geminiModel === 'gemini-flash-lite-latest') {
+    next.geminiModel = 'gemini-flash-latest';
   }
   for (const key of Object.keys(next)) {
     if (key.endsWith('Model') && key !== 'opencodeModel' && key !== 'geminiModel') {

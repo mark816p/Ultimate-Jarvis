@@ -1,9 +1,10 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 
 const BAR_COUNT = 35;
-const VAD_SPEECH_THRESHOLD = 0.045;
-const VAD_SILENCE_MS = 1600;
+const VAD_SPEECH_THRESHOLD = 0.028;
+const VAD_SILENCE_MS = 650;
 const MAX_RECORD_MS = 25000;
+const WARM_MIC_IDLE_MS = 90000;
 
 function blobToBase64(blob) {
   return new Promise((resolve, reject) => {
@@ -18,9 +19,22 @@ function blobToBase64(blob) {
   });
 }
 
+function normalizeJarvisClientTranscript(text) {
+  return String(text || '')
+    .trim()
+    .replace(
+      /^(hey|hi|hello|yo|ok|okay)?[\s,.-]*(starbucks|chavez|jarves|jarvish|j\.a\.r\.v\.i\.s\.?)\b/i,
+      (_m, prefix) => `${prefix ? `${prefix.trim()} ` : ''}Jarvis`
+    )
+    .trim();
+}
+
 /**
- * Reliable Voice Engine using MediaRecorder + Web Audio VAD + Backend Gemini STT + ElevenLabs TTS.
- * Completely avoids browser Web Speech API `network` errors.
+ * Instant Hybrid Voice Engine:
+ * - Keeps a warm microphone MediaStream (auto-released after 90s idle) for <20ms mic start
+ * - Runs browser Web Speech Recognition in parallel with MediaRecorder + 650ms fast VAD
+ * - Falls back seamlessly to backend Gemini STT (/api/stt) if Web Speech errors or is unsupported
+ * - Plays low-latency ElevenLabs Flash v2.5 TTS (/api/tts)
  */
 export function useVoiceEngine({ voiceId, voicePreset, voiceSpeed, onNewExchange }) {
   const [voiceState, setVoiceState] = useState('idle'); // 'idle' | 'listening' | 'transcribing' | 'processing' | 'speaking'
@@ -36,13 +50,52 @@ export function useVoiceEngine({ voiceId, voicePreset, voiceSpeed, onNewExchange
   const audioCtxRef = useRef(null);
   const analyserRef = useRef(null);
   const rafRef = useRef(null);
-  const micStreamRef = useRef(null);
+  const warmStreamRef = useRef(null);
+  const warmStreamTimerRef = useRef(null);
+  const streamSourceRef = useRef(null);
+  const recognitionRef = useRef(null);
+  const handledByWebSpeechRef = useRef(false);
+  const latestInterimRef = useRef('');
   const audioElRef = useRef(null);
   const voiceStateRef = useRef('idle');
 
   useEffect(() => {
     voiceStateRef.current = voiceState;
   }, [voiceState]);
+
+  const releaseWarmStream = useCallback(() => {
+    if (warmStreamTimerRef.current) {
+      clearTimeout(warmStreamTimerRef.current);
+      warmStreamTimerRef.current = null;
+    }
+    if (streamSourceRef.current) {
+      try {
+        streamSourceRef.current.disconnect();
+      } catch {}
+      streamSourceRef.current = null;
+    }
+    if (warmStreamRef.current) {
+      warmStreamRef.current.getTracks().forEach((t) => t.stop());
+      warmStreamRef.current = null;
+    }
+  }, []);
+
+  const scheduleWarmRelease = useCallback(() => {
+    if (warmStreamTimerRef.current) clearTimeout(warmStreamTimerRef.current);
+    warmStreamTimerRef.current = setTimeout(releaseWarmStream, WARM_MIC_IDLE_MS);
+  }, [releaseWarmStream]);
+
+  const stopRecognition = useCallback(() => {
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.onresult = null;
+        recognitionRef.current.onerror = null;
+        recognitionRef.current.onend = null;
+        recognitionRef.current.stop();
+      } catch {}
+      recognitionRef.current = null;
+    }
+  }, []);
 
   const stopAnalyser = useCallback(() => {
     if (rafRef.current) {
@@ -52,10 +105,6 @@ export function useVoiceEngine({ voiceId, voicePreset, voiceSpeed, onNewExchange
     if (maxTimerRef.current) {
       clearTimeout(maxTimerRef.current);
       maxTimerRef.current = null;
-    }
-    if (micStreamRef.current) {
-      micStreamRef.current.getTracks().forEach((t) => t.stop());
-      micStreamRef.current = null;
     }
     setAudioLevel(0);
     setWaveformBars(new Array(BAR_COUNT).fill(0));
@@ -185,7 +234,7 @@ export function useVoiceEngine({ voiceId, voicePreset, voiceSpeed, onNewExchange
 
   const sendVoiceQuery = useCallback(
     async (spokenText) => {
-      const clean = (spokenText || '').trim();
+      const clean = normalizeJarvisClientTranscript(spokenText);
       if (!clean) {
         setVoiceState('idle');
         return;
@@ -214,12 +263,48 @@ export function useVoiceEngine({ voiceId, voicePreset, voiceSpeed, onNewExchange
   );
 
   const finishRecording = useCallback(() => {
+    stopRecognition();
+    if (
+      !handledByWebSpeechRef.current &&
+      latestInterimRef.current &&
+      latestInterimRef.current.trim().length > 1
+    ) {
+      handledByWebSpeechRef.current = true;
+      const instantText = normalizeJarvisClientTranscript(latestInterimRef.current);
+      setTranscript(instantText);
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {}
+      }
+      sendVoiceQuery(instantText);
+      return;
+    }
+
     if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
       try {
         mediaRecorderRef.current.stop();
       } catch {}
     }
-  }, []);
+  }, [sendVoiceQuery, stopRecognition]);
+
+  const getOrCreateMicStream = useCallback(async () => {
+    const existing = warmStreamRef.current;
+    if (existing && existing.getAudioTracks().some((t) => t.readyState === 'live')) {
+      scheduleWarmRelease();
+      return existing;
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    });
+    warmStreamRef.current = stream;
+    scheduleWarmRelease();
+    return stream;
+  }, [scheduleWarmRelease]);
 
   const startListening = useCallback(async () => {
     setVoiceError(null);
@@ -242,17 +327,59 @@ export function useVoiceEngine({ voiceId, voicePreset, voiceSpeed, onNewExchange
 
     let stream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await getOrCreateMicStream();
     } catch (err) {
       setVoiceError(`Microphone access denied: ${err.message}`);
       return;
     }
 
-    micStreamRef.current = stream;
     recordedChunksRef.current = [];
+    handledByWebSpeechRef.current = false;
+    latestInterimRef.current = '';
     setTranscript('');
     setReplyText('');
     setVoiceState('listening');
+
+    // Parallel live Web Speech Recognition for sub-100ms transcript streaming
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (SpeechRec) {
+      try {
+        const rec = new SpeechRec();
+        rec.interimResults = true;
+        rec.continuous = false;
+        rec.lang = 'en-US';
+        rec.onresult = (ev) => {
+          let interim = '';
+          let finalStr = '';
+          for (let i = 0; i < ev.results.length; i++) {
+            const chunk = ev.results[i][0]?.transcript || '';
+            if (ev.results[i].isFinal) finalStr += chunk;
+            else interim += chunk;
+          }
+          const combined = normalizeJarvisClientTranscript(finalStr || interim);
+          if (combined) {
+            latestInterimRef.current = combined;
+            setTranscript(combined);
+          }
+          if (finalStr.trim() && !handledByWebSpeechRef.current) {
+            handledByWebSpeechRef.current = true;
+            stopRecognition();
+            if (mediaRecorderRef.current?.state === 'recording') {
+              try {
+                mediaRecorderRef.current.stop();
+              } catch {}
+            }
+            sendVoiceQuery(combined);
+          }
+        };
+        rec.onerror = () => {
+          // Silently fall back to MediaRecorder -> /api/stt
+          stopRecognition();
+        };
+        recognitionRef.current = rec;
+        rec.start();
+      } catch {}
+    }
 
     const preferredTypes = [
       'audio/webm;codecs=opus',
@@ -276,6 +403,11 @@ export function useVoiceEngine({ voiceId, voicePreset, voiceSpeed, onNewExchange
       const actualMime = recorder.mimeType || mimeType || 'audio/webm';
       const chunks = recordedChunksRef.current;
       stopAnalyser();
+      scheduleWarmRelease();
+
+      if (handledByWebSpeechRef.current) {
+        return;
+      }
 
       if (!chunks.length) {
         setVoiceState('idle');
@@ -283,7 +415,7 @@ export function useVoiceEngine({ voiceId, voicePreset, voiceSpeed, onNewExchange
       }
 
       const blob = new Blob(chunks, { type: actualMime });
-      if (blob.size < 400) {
+      if (blob.size < 350) {
         setVoiceError('No speech detected — click mic and speak clearly.');
         setVoiceState('idle');
         return;
@@ -300,7 +432,7 @@ export function useVoiceEngine({ voiceId, voicePreset, voiceSpeed, onNewExchange
         const sttData = await sttRes.json();
         if (!sttRes.ok) throw new Error(sttData.error || `STT HTTP ${sttRes.status}`);
 
-        const text = (sttData.transcript || '').trim();
+        const text = normalizeJarvisClientTranscript(sttData.transcript || '');
         if (!text) {
           setVoiceError('No speech detected — click mic to try again.');
           setVoiceState('idle');
@@ -316,27 +448,33 @@ export function useVoiceEngine({ voiceId, voicePreset, voiceSpeed, onNewExchange
 
     try {
       const ctx = ensureAudioContext();
-      const source = ctx.createMediaStreamSource(stream);
+      if (!streamSourceRef.current) {
+        streamSourceRef.current = ctx.createMediaStreamSource(stream);
+      }
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 128;
-      source.connect(analyser);
+      streamSourceRef.current.connect(analyser);
       analyserRef.current = analyser;
       startVisualizerLoop(analyser, { onSilenceStop: finishRecording });
     } catch {}
 
     maxTimerRef.current = setTimeout(finishRecording, MAX_RECORD_MS);
-    recorder.start(250);
+    recorder.start(150);
   }, [
     ensureAudioContext,
     finishRecording,
+    getOrCreateMicStream,
+    scheduleWarmRelease,
     sendVoiceQuery,
     startVisualizerLoop,
     stopAnalyser,
+    stopRecognition,
     stopSpeaking,
   ]);
 
   useEffect(() => {
     return () => {
+      stopRecognition();
       if (mediaRecorderRef.current?.state === 'recording') {
         try {
           mediaRecorderRef.current.stop();
@@ -344,8 +482,9 @@ export function useVoiceEngine({ voiceId, voicePreset, voiceSpeed, onNewExchange
       }
       if (audioElRef.current) audioElRef.current.pause();
       stopAnalyser();
+      releaseWarmStream();
     };
-  }, [stopAnalyser]);
+  }, [releaseWarmStream, stopAnalyser, stopRecognition]);
 
   return {
     voiceState,

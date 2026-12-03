@@ -38,7 +38,7 @@ function ensureVaultStructure() {
     },
     {
       rel: 'JARVIS-Index.md',
-      content: `# J.A.R.V.I.S. Obsidian Memory Vault\n\nThis vault serves as J.A.R.V.I.S.'s persistent long-term memory. You may open this folder directly as an **Obsidian Vault**.\n\n- [[Profile/User-Profile]] — Persistent identity & preferences\n- [[Memory/Facts]] — Learned facts, decisions, and context\n- [[Tasks/Tasks]] — Synchronized tasks and scheduled automations\n- \`Daily/\` — Timestamped interaction & automation logs\n- \`Knowledge/\` — Domain notes and reference documents\n`,
+      content: `# J.A.R.V.I.S. Obsidian Memory Vault\n\nThis vault serves as J.A.R.V.I.S.'s persistent long-term memory. You may open this folder directly as an **Obsidian Vault**.\n\n- [[Memory/Conversation-Memory]] — Rolling episodic digest updated on every conversation\n- [[Profile/User-Profile]] — Persistent identity & preferences\n- [[Memory/Facts]] — Learned facts, decisions, and session takeaways\n- [[Tasks/Tasks]] — Synchronized tasks and scheduled automations\n- \`Daily/\` — Timestamped interaction & automation logs\n- \`Knowledge/\` — Domain notes and reference documents\n`,
     },
     {
       rel: path.join('Profile', 'User-Profile.md'),
@@ -47,6 +47,10 @@ function ensureVaultStructure() {
     {
       rel: path.join('Memory', 'Facts.md'),
       content: `# Long-Term Memory Facts\n\n_Automatically curated by J.A.R.V.I.S. from conversations._\n\n`,
+    },
+    {
+      rel: path.join('Memory', 'Conversation-Memory.md'),
+      content: `# Conversation Memory Digest\n\n_Updated automatically on every interaction (newest first)._\n\n`,
     },
     {
       rel: path.join('Tasks', 'Tasks.md'),
@@ -80,6 +84,14 @@ function getDateStr(offsetDays = 0) {
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
+}
+
+export function cleanTurnText(raw) {
+  return String(raw || '')
+    .replace(/\[Rolling Ambient Conversation Context[\s\S]*?\[Direct Wake Utterance\]\s*/gi, '')
+    .replace(/\[Instruction:[\s\S]*?\]/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 /**
@@ -179,24 +191,34 @@ export function buildContext(query = '') {
   const root = path.resolve(getVaultRoot());
   const sections = [];
 
-  const readSafe = (rel, maxLen) => {
+  const readTailSafe = (rel, maxLen) => {
     const p = path.join(root, rel);
     if (!fs.existsSync(p)) return '';
     const txt = fs.readFileSync(p, 'utf8').trim();
     return txt.length > maxLen ? txt.slice(-maxLen) : txt;
   };
 
-  const profile = readSafe('Profile/User-Profile.md', 900);
+  const readHeadSafe = (rel, maxLen) => {
+    const p = path.join(root, rel);
+    if (!fs.existsSync(p)) return '';
+    const txt = fs.readFileSync(p, 'utf8').trim();
+    return txt.length > maxLen ? txt.slice(0, maxLen) : txt;
+  };
+
+  const profile = readTailSafe('Profile/User-Profile.md', 800);
   if (profile) sections.push(`### User Profile\n${profile}`);
 
-  const facts = readSafe('Memory/Facts.md', 1400);
+  const facts = readTailSafe('Memory/Facts.md', 1200);
   if (facts) sections.push(`### Known Facts & Preferences\n${facts}`);
 
+  const convoDigest = readHeadSafe('Memory/Conversation-Memory.md', 1100);
+  if (convoDigest) sections.push(`### Recent Conversation Memory\n${convoDigest}`);
+
   const todayRel = `Daily/${getDateStr(0)}.md`;
-  const todayLog = readSafe(todayRel, 900);
+  const todayLog = readTailSafe(todayRel, 750);
   if (todayLog) sections.push(`### Today's Log (${getDateStr(0)})\n${todayLog}`);
 
-  const tasks = readSafe('Tasks/Tasks.md', 600);
+  const tasks = readTailSafe('Tasks/Tasks.md', 500);
   if (tasks) sections.push(`### Active Tasks\n${tasks}`);
 
   // Keyword match against Knowledge/ notes
@@ -220,7 +242,7 @@ export function buildContext(query = '') {
   }
 
   const combined = sections.join('\n\n');
-  return combined.slice(0, 3800);
+  return combined.slice(0, 4200);
 }
 
 /**
@@ -261,30 +283,98 @@ function appendUniqueBullets(relPath, items) {
   return false;
 }
 
+function updateConversationDigest(userClean, assistantClean, meta = {}) {
+  const root = path.resolve(getVaultRoot());
+  const abs = path.join(root, 'Memory', 'Conversation-Memory.md');
+  const header = '# Conversation Memory Digest\n\n_Updated automatically on every interaction (newest first)._\n\n';
+  const existing = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : header;
+  const bodyPart = existing.split(/^## \[/m).slice(1).map((s) => `## [${s.trim()}`);
+
+  const dateStr = getDateStr(0);
+  const timeStr = new Date().toLocaleTimeString('en-US', { hour12: false });
+  const srcLabel = meta.source || 'chat';
+  const modelLabel = meta.model ? ` · ${meta.model}` : '';
+  const entry = [
+    `## [${dateStr} ${timeStr}] (${srcLabel}${modelLabel})`,
+    `- **User**: ${userClean.slice(0, 260)}`,
+    `- **J.A.R.V.I.S.**: ${assistantClean.slice(0, 320)}`,
+  ].join('\n');
+
+  const nextEntries = [entry, ...bodyPart].slice(0, 30);
+  fs.writeFileSync(abs, `${header}${nextEntries.join('\n\n')}\n`, 'utf8');
+}
+
 /**
- * Extract durable facts using Gemini small-task helper and persist to Obsidian vault.
+ * Phase 1: Synchronous immediate write guaranteed on EVERY turn (chat, voice, wake, reflex).
  */
-export async function extractAndStore(userText, assistantText, runSmallTaskFn) {
+export function recordImmediateTurn(userText, assistantText, meta = {}) {
   try {
     ensureVaultStructure();
-    if (!userText || userText.trim().length < 3) return false;
+    const userClean = cleanTurnText(userText);
+    const assistantClean = cleanTurnText(assistantText);
+    if (!userClean) return false;
 
+    const metaBits = [
+      meta.source ? `Source: ${meta.source}` : null,
+      meta.model ? `Model: ${meta.model}` : null,
+      Array.isArray(meta.toolCalls) && meta.toolCalls.length > 0
+        ? `Tools: ${meta.toolCalls.map((t) => t.name).join(', ')}`
+        : null,
+    ].filter(Boolean);
+
+    const dailyLines = [`**User**: ${userClean.slice(0, 360)}`];
+    if (assistantClean) {
+      dailyLines.push(`**J.A.R.V.I.S.**: ${assistantClean.slice(0, 420)}`);
+    }
+    if (metaBits.length > 0) {
+      dailyLines.push(`_${metaBits.join(' | ')}_`);
+    }
+    appendDailyLog('Interaction', dailyLines.join('\n'));
+    updateConversationDigest(userClean, assistantClean || 'Acknowledged.', meta);
+
+    broadcastEvent('memory_updated', {
+      immediate: true,
+      path: 'Memory/Conversation-Memory.md',
+    });
+    return true;
+  } catch (err) {
+    console.warn('[Obsidian] Immediate memory write failed:', err.message);
+    return false;
+  }
+}
+
+/**
+ * Two-Phase Guaranteed Memory Update:
+ * 1) Immediately writes Daily log + Conversation-Memory.md and notifies UI
+ * 2) Asynchronously extracts durable facts, takeaways, profile updates, and optional Knowledge topic note
+ */
+export async function recordAndExtractTurn(userText, assistantText, meta = {}, runSmallTaskFn = null) {
+  const userClean = cleanTurnText(userText);
+  const assistantClean = cleanTurnText(assistantText);
+  if (!userClean) return false;
+
+  recordImmediateTurn(userClean, assistantClean, meta);
+
+  if (!runSmallTaskFn) return true;
+
+  try {
     const prompt = `Analyze this conversation turn between the user and J.A.R.V.I.S.
-Extract ONLY real, durable personal facts explicitly stated by the user (user's name, real preferences, real projects, work/study details, goals, tools they use, recurring schedules, important decisions).
+Extract real facts, decisions, user preferences, and concise useful takeaways from this exchange.
 STRICT RULES:
-- Ignore assistant filler, greetings, generic questions, and any fictional sci-fi/roleplay phrasing.
-- Never invent or infer facts the user did not actually state.
-- If the user did not state any durable personal fact, return empty arrays [].
+- Never invent facts not stated in the turn.
+- Ignore generic one-word greetings ("hi", "hello") unless a personal preference or context was shared.
+- Keep each bullet concise (<= 18 words).
 Return STRICT valid JSON only with no markdown fences:
-{"facts": ["..."], "profileUpdates": ["..."], "summary": "1 concise sentence summary of the exchange"}
+{"facts": ["..."], "profileUpdates": ["..."], "knowledgeTopic": null, "knowledgeNote": null}
+(If a substantive technical/research topic was discussed, set knowledgeTopic to a short TitleCase filename without .md and knowledgeNote to 2-4 crisp bullet takeaways.)
 
-User: ${userText.slice(0, 1200)}
-JARVIS: ${assistantText.slice(0, 1200)}`;
+User: ${userClean.slice(0, 1200)}
+JARVIS: ${assistantClean.slice(0, 1200)}`;
 
     const raw = await runSmallTaskFn(prompt);
     const cleaned = raw.replace(/```json|```/g, '').trim();
     const match = cleaned.match(/\{[\s\S]*\}/);
-    if (!match) return false;
+    if (!match) return true;
 
     const parsed = JSON.parse(match[0]);
     let changed = false;
@@ -296,20 +386,37 @@ JARVIS: ${assistantText.slice(0, 1200)}`;
       changed = true;
     }
 
-    const summary = (parsed.summary || '').trim() || `User asked: "${userText.slice(0, 100)}"`;
-    appendDailyLog('Interaction', `**User**: ${userText.slice(0, 260)}\n**Summary**: ${summary}`);
+    if (parsed.knowledgeTopic && parsed.knowledgeNote) {
+      const safeTopic = String(parsed.knowledgeTopic)
+        .replace(/[^a-zA-Z0-9\s_-]/g, '')
+        .trim()
+        .replace(/\s+/g, '-')
+        .slice(0, 48);
+      if (safeTopic.length >= 3) {
+        const root = path.resolve(getVaultRoot());
+        const topicFile = path.join(root, 'Knowledge', `${safeTopic}.md`);
+        const existing = fs.existsSync(topicFile)
+          ? fs.readFileSync(topicFile, 'utf8')
+          : `# ${parsed.knowledgeTopic}\n\n`;
+        const datePrefix = `\n## ${getDateStr(0)}\n${String(parsed.knowledgeNote).trim()}\n`;
+        if (!existing.includes(String(parsed.knowledgeNote).trim().slice(0, 40))) {
+          fs.writeFileSync(topicFile, `${existing.trimEnd()}${datePrefix}`, 'utf8');
+          changed = true;
+        }
+      }
+    }
 
     if (changed) {
       broadcastEvent('memory_updated', { factsAdded: parsed.facts?.length || 0 });
     }
     return true;
-  } catch (err) {
-    // Still log brief daily interaction even if extraction JSON fails
-    try {
-      appendDailyLog('Interaction', `**User**: ${userText.slice(0, 240)}`);
-    } catch {}
+  } catch {
     return false;
   }
+}
+
+export async function extractAndStore(userText, assistantText, runSmallTaskFn) {
+  return await recordAndExtractTurn(userText, assistantText, {}, runSmallTaskFn);
 }
 
 /**

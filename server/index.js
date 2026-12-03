@@ -24,6 +24,7 @@ import * as appControl from './appControlService.js';
 import * as browserControl from './browserControlService.js';
 import * as claudeCodeService from './claudeCodeService.js';
 import * as wakeWordService from './wakeWordService.js';
+import * as voiceReflexes from './voiceReflexes.js';
 
 const app = express();
 app.use(cors());
@@ -159,6 +160,25 @@ app.post('/api/chat', async (req, res) => {
       return res.status(400).json({ error: 'No messages provided' });
     }
 
+    const lastUser = [...msgList].reverse().find((m) => m.role === 'user');
+    const reflexResult = lastUser?.content
+      ? voiceReflexes.matchAndRunReflex(lastUser.content, {
+          clearHistoryFn: () => writeChatHistory([]),
+        })
+      : null;
+
+    if (reflexResult) {
+      obsidianMemory.recordImmediateTurn(lastUser.content, reflexResult.reply, {
+        source,
+        model: reflexResult.model,
+        toolCalls: reflexResult.toolCalls,
+      });
+      if (!reflexResult.toolCalls?.some((t) => t.name === 'settings_control')) {
+        appendChatExchange(lastUser.content, reflexResult, source);
+      }
+      return res.json(reflexResult);
+    }
+
     const result = await llmService.chat({
       messages: msgList,
       source,
@@ -166,7 +186,6 @@ app.post('/api/chat', async (req, res) => {
       overrideModel,
     });
 
-    const lastUser = [...msgList].reverse().find((m) => m.role === 'user');
     appendChatExchange(lastUser?.content || '', result, source);
 
     res.json(result);

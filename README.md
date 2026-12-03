@@ -3,13 +3,11 @@
 A full-stack **J.A.R.V.I.S.** AI Assistant featuring a 1:1 cyan-on-black HUD, dual-tier **Gemini API + OpenCode** routing, **always-on headless wake word (`"Jarvis"`) with rolling-transcript conversation jumping**, **Claude Code CLI** coding via OpenCode, **Windows App & Playwright Browser Control**, **concurrent multi-tasking**, natural **ElevenLabs** voice synthesis, **Obsidian** persistent memory, **MCP servers**, and modular **`SKILL.md` skills**.
 
 ## Highlights
-- **1:1 Interactive HUD**: Audio-reactive SVG Arc Reactor, 35-bar cyan waveform, live host CPU/RAM/NET telemetry, and responsive multi-view layout.
-- **Always-On Headless Wake Word & Conversation Jumping**: Continuously listens in the background via `ffmpeg` + VAD with a 3-minute rolling transcript ring buffer — say `"Jarvis"` mid-conversation (even with no browser tab open) and J.A.R.V.I.S. jumps right into the ongoing topic and responds via `ffplay`.
-- **Dual-Tier Model Matrix**: Small tasks & STT via Gemini API; heavy tasks & coding via OpenCode (`https://opencode.ai/zen/v1`), synced across Chat, Voice UI, and Claude Code.
-- **Natural Voice Pipeline**: `MediaRecorder` + Web Audio VAD + backend Gemini STT paired with ElevenLabs `eleven_multilingual_v2` prosody presets and adjustable pace (`0.75x`–`1.20x`).
-- **App & Browser Control**: Launch/list/close Windows apps and navigate/click/type/read/scroll in Chrome/Edge via `playwright-core`.
-- **Claude Code + Concurrent Multi-Tasking**: Dispatch multiple parallel Claude Code and AI tasks with live streaming logs in the **ACTIVE** tab.
-- **Obsidian Memory, MCP & Skills**: Auto-curated Markdown memory vault (`obsidian-vault/`), stdio/HTTP MCP server support, and `SKILL.md` workflows.
+- **Unified Top Bar & Dual Theme**: Seamless 60fps transitions from the 1:1 cyan-on-black Arc Reactor HUD Orb to Warm Dark Claude/ChatGPT workspace tabs (`Chat`, `Active Tasks`, `Tasks`, `Stats`, `Memory`, `Tools`).
+- **Instant Hybrid Voice + Reflexes**: Parallel Web Speech interim streaming + warm mic + 650ms/520ms VAD + sub-10ms deterministic voice reflexes + ElevenLabs `eleven_flash_v2_5` (~700ms) + 85ms acoustic wake chime.
+- **Always-On Headless Wake Word & Conversation Jumping**: Continuously listens in the background via `ffmpeg` + VAD with a 45s fresh rolling transcript window and phonetic `"Jarvis"` hotword correction.
+- **Every-Turn Obsidian Memory**: Immediate synchronous writes to `Memory/Conversation-Memory.md` and `Daily/YYYY-MM-DD.md` plus async curation into `Memory/Facts.md`, `Profile/User-Profile.md`, and `Knowledge/*.md`.
+- **Desktop & Knowledge Tools**: Live weather (`jarvis__get_weather`), Wikipedia/DDG info (`jarvis__web_search_info`), real system diagnostics (`jarvis__system_diagnostics`), clipboard (`jarvis__clipboard_manage`), Windows apps, Playwright browser, Claude Code, MCP, and local Ollama auto-discovery.
 
 ## Quick Start
 

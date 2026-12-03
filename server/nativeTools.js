@@ -1,4 +1,7 @@
 import fs from 'node:fs';
+import os from 'node:os';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import * as appControl from './appControlService.js';
 import * as browserControl from './browserControlService.js';
 import * as claudeCodeService from './claudeCodeService.js';
@@ -9,6 +12,8 @@ import * as taskScheduler from './taskScheduler.js';
 import * as obsidianMemory from './obsidianMemory.js';
 import { broadcastEvent } from './events.js';
 import { CHAT_HISTORY_FILE, JARVIS_VOICES, getSettings, saveSettings } from './config.js';
+
+const execFileAsync = promisify(execFile);
 
 /**
  * Native J.A.R.V.I.S. capabilities exposed alongside MCP tools to both Gemini and OpenCode models.
@@ -320,6 +325,59 @@ export function getNativeTools(dispatchAiTaskFn) {
           wakeWordEnabled: { type: 'boolean' },
           clearChat: { type: 'boolean', description: 'Set true to clear the current chat history' },
         },
+      },
+    },
+    {
+      fnName: 'jarvis__get_weather',
+      serverId: 'native',
+      serverName: 'Weather',
+      toolName: 'get_weather',
+      description:
+        'Fetch live current weather, temperature, wind, humidity, and 3-day forecast for a city (or auto-locate via IP if city is omitted).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          city: { type: 'string', description: 'City name (e.g. "London", "Mumbai", "New York"). Optional.' },
+        },
+      },
+    },
+    {
+      fnName: 'jarvis__web_search_info',
+      serverId: 'native',
+      serverName: 'Knowledge',
+      toolName: 'web_search_info',
+      description:
+        'Look up live factual information from Wikipedia and DuckDuckGo Instant Answers without opening a browser.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Search topic or question' },
+        },
+        required: ['query'],
+      },
+    },
+    {
+      fnName: 'jarvis__system_diagnostics',
+      serverId: 'native',
+      serverName: 'System',
+      toolName: 'system_diagnostics',
+      description:
+        'Get real live host diagnostics: CPU load, RAM usage, disk free/total GB, battery charge, hostname, and uptime.',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    {
+      fnName: 'jarvis__clipboard_manage',
+      serverId: 'native',
+      serverName: 'Clipboard',
+      toolName: 'clipboard_manage',
+      description: 'Read the current Windows clipboard text or write text into the clipboard.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['read', 'write'] },
+          text: { type: 'string', description: 'Text to copy to clipboard when action is write' },
+        },
+        required: ['action'],
       },
     },
   ];
@@ -670,6 +728,204 @@ export async function executeNativeTool(fnName, args = {}, dispatchAiTaskFn) {
         toolName: 'settings_control',
         output: JSON.stringify({ updated, clearedChat: Boolean(args.clearChat) }),
       };
+    }
+    case 'jarvis__get_weather': {
+      let city = String(args.city || '').trim();
+      let lat = null;
+      let lon = null;
+      let resolvedName = city;
+
+      if (city) {
+        const geoRes = await fetch(
+          `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&format=json`,
+          { signal: AbortSignal.timeout(6000) }
+        );
+        if (geoRes.ok) {
+          const geo = await geoRes.json();
+          const hit = geo.results?.[0];
+          if (hit) {
+            lat = hit.latitude;
+            lon = hit.longitude;
+            resolvedName = [hit.name, hit.admin1, hit.country].filter(Boolean).join(', ');
+          }
+        }
+      } else {
+        const ipRes = await fetch('https://ipapi.co/json/', { signal: AbortSignal.timeout(5000) }).catch(() => null);
+        if (ipRes?.ok) {
+          const ip = await ipRes.json();
+          lat = ip.latitude;
+          lon = ip.longitude;
+          resolvedName = [ip.city, ip.region, ip.country_name].filter(Boolean).join(', ');
+        }
+      }
+
+      if (lat == null || lon == null) {
+        throw new Error(`Could not resolve coordinates for "${city || 'current location'}"`);
+      }
+
+      const wxRes = await fetch(
+        `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,wind_speed_10m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=3&timezone=auto`,
+        { signal: AbortSignal.timeout(7000) }
+      );
+      if (!wxRes.ok) throw new Error(`Weather API HTTP ${wxRes.status}`);
+      const wx = await wxRes.json();
+      const WMO = {
+        0: 'Clear sky', 1: 'Mainly clear', 2: 'Partly cloudy', 3: 'Overcast',
+        45: 'Fog', 48: 'Rime fog', 51: 'Light drizzle', 61: 'Light rain',
+        63: 'Moderate rain', 65: 'Heavy rain', 71: 'Snow', 80: 'Rain showers', 95: 'Thunderstorm',
+      };
+      const cur = wx.current || {};
+      const out = {
+        location: resolvedName,
+        condition: WMO[cur.weather_code] || `Weather code ${cur.weather_code}`,
+        temperatureC: cur.temperature_2m,
+        feelsLikeC: cur.apparent_temperature,
+        humidityPct: cur.relative_humidity_2m,
+        windKmh: cur.wind_speed_10m,
+        forecast3Day: (wx.daily?.time || []).map((day, idx) => ({
+          date: day,
+          minC: wx.daily.temperature_2m_min?.[idx],
+          maxC: wx.daily.temperature_2m_max?.[idx],
+          precipPct: wx.daily.precipitation_probability_max?.[idx],
+        })),
+      };
+      return { ok: true, serverName: 'Weather', toolName: 'get_weather', output: JSON.stringify(out) };
+    }
+    case 'jarvis__web_search_info': {
+      const q = String(args.query || '').trim();
+      if (!q) throw new Error('query is required');
+      const [ddgRes, wikiSearchRes] = await Promise.all([
+        fetch(`https://api.duckduckgo.com/?q=${encodeURIComponent(q)}&format=json&no_html=1&skip_disambig=1`, {
+          signal: AbortSignal.timeout(6000),
+        }).catch(() => null),
+        fetch(
+          `https://en.wikipedia.org/w/api.php?action=opensearch&search=${encodeURIComponent(q)}&limit=2&format=json`,
+          { signal: AbortSignal.timeout(6000) }
+        ).catch(() => null),
+      ]);
+
+      const ddg = ddgRes?.ok ? await ddgRes.json().catch(() => ({})) : {};
+      let wikiSummary = null;
+      if (wikiSearchRes?.ok) {
+        const ws = await wikiSearchRes.json().catch(() => null);
+        const topTitle = ws?.[1]?.[0];
+        if (topTitle) {
+          const sumRes = await fetch(
+            `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(topTitle)}`,
+            { signal: AbortSignal.timeout(5000) }
+          ).catch(() => null);
+          if (sumRes?.ok) {
+            const sumData = await sumRes.json().catch(() => null);
+            if (sumData?.extract) {
+              wikiSummary = { title: sumData.title, extract: sumData.extract.slice(0, 700), url: sumData.content_urls?.desktop?.page };
+            }
+          }
+        }
+      }
+
+      const related = (ddg.RelatedTopics || [])
+        .filter((t) => t?.Text)
+        .slice(0, 4)
+        .map((t) => t.Text);
+
+      return {
+        ok: true,
+        serverName: 'Knowledge',
+        toolName: 'web_search_info',
+        output: JSON.stringify({
+          query: q,
+          abstract: ddg.AbstractText || null,
+          abstractSource: ddg.AbstractSource || null,
+          relatedTopics: related,
+          wikipedia: wikiSummary,
+        }),
+      };
+    }
+    case 'jarvis__system_diagnostics': {
+      const totalMemGb = (os.totalmem() / 1073741824).toFixed(1);
+      const freeMemGb = (os.freemem() / 1073741824).toFixed(1);
+      const ramPct = Math.round(((os.totalmem() - os.freemem()) / os.totalmem()) * 100);
+      let disks = [];
+      let battery = null;
+      if (process.platform === 'win32') {
+        try {
+          const { stdout } = await execFileAsync(
+            'powershell',
+            [
+              '-NoProfile',
+              '-Command',
+              'Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | Select-Object DeviceID, @{N="FreeGB";E={[math]::Round($_.FreeSpace/1GB,1)}}, @{N="SizeGB";E={[math]::Round($_.Size/1GB,1)}} | ConvertTo-Json -Compress',
+            ],
+            { windowsHide: true, timeout: 4000 }
+          );
+          const parsed = JSON.parse(stdout || '[]');
+          disks = Array.isArray(parsed) ? parsed : [parsed];
+        } catch {}
+        try {
+          const { stdout } = await execFileAsync(
+            'powershell',
+            [
+              '-NoProfile',
+              '-Command',
+              '$b = Get-CimInstance Win32_Battery | Select-Object -First 1 EstimatedChargeRemaining, BatteryStatus; if ($b) { $b | ConvertTo-Json -Compress }',
+            ],
+            { windowsHide: true, timeout: 3000 }
+          );
+          if (stdout?.trim()) battery = JSON.parse(stdout);
+        } catch {}
+      }
+      return {
+        ok: true,
+        serverName: 'System',
+        toolName: 'system_diagnostics',
+        output: JSON.stringify({
+          hostname: os.hostname(),
+          platform: `${os.platform()} ${os.release()}`,
+          cpuCores: os.cpus().length,
+          uptimeMinutes: Math.round(os.uptime() / 60),
+          memory: { usedPct: ramPct, freeGb: Number(freeMemGb), totalGb: Number(totalMemGb) },
+          disks,
+          battery,
+        }),
+      };
+    }
+    case 'jarvis__clipboard_manage': {
+      if (process.platform !== 'win32') {
+        throw new Error('Clipboard tool is only implemented on Windows');
+      }
+      if (args.action === 'read') {
+        const { stdout } = await execFileAsync(
+          'powershell',
+          ['-NoProfile', '-Command', 'Get-Clipboard -Raw'],
+          { windowsHide: true, timeout: 3000 }
+        );
+        return {
+          ok: true,
+          serverName: 'Clipboard',
+          toolName: 'clipboard_manage',
+          output: JSON.stringify({ text: (stdout || '').slice(0, 4000) }),
+        };
+      }
+      if (args.action === 'write') {
+        const txt = String(args.text || '');
+        const b64 = Buffer.from(txt, 'utf8').toString('base64');
+        await execFileAsync(
+          'powershell',
+          [
+            '-NoProfile',
+            '-Command',
+            `$t = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${b64}')); Set-Clipboard -Value $t`,
+          ],
+          { windowsHide: true, timeout: 3000 }
+        );
+        return {
+          ok: true,
+          serverName: 'Clipboard',
+          toolName: 'clipboard_manage',
+          output: JSON.stringify({ copiedChars: txt.length }),
+        };
+      }
+      throw new Error(`Unsupported clipboard action: ${args.action}`);
     }
     default:
       return { ok: false, serverName: 'System', toolName: fnName, output: `Unknown native tool: ${fnName}` };

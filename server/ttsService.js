@@ -63,7 +63,8 @@ export function shapeProsodyForJarvis(text) {
 }
 
 /**
- * Synthesize natural, dynamic speech using ElevenLabs multilingual v2 + prosody presets + speed.
+ * Synthesize natural, low-latency speech using ElevenLabs Flash v2.5 streaming endpoint (~700ms),
+ * falling back automatically to eleven_multilingual_v2 if Flash v2.5 fails.
  */
 export async function synthesizeSpeech(rawText, options = {}) {
   const settings = getSettings();
@@ -83,33 +84,59 @@ export async function synthesizeSpeech(rawText, options = {}) {
     throw new Error('ELEVENLABS_API_KEY is not configured');
   }
 
-  const res = await fetch(
-    `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`,
+  const attempts = [
     {
-      method: 'POST',
-      headers: {
-        'xi-api-key': ENV.ELEVENLABS_API_KEY,
-        'Content-Type': 'application/json',
-        Accept: 'audio/mpeg',
+      url: `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(
+        voiceId
+      )}/stream?optimize_streaming_latency=3`,
+      model_id: 'eleven_flash_v2_5',
+      voice_settings: {
+        stability: preset.stability,
+        similarity_boost: preset.similarity_boost,
+        speed,
       },
-      body: JSON.stringify({
-        text,
-        model_id: 'eleven_multilingual_v2',
-        voice_settings: {
-          ...preset,
-          speed,
-        },
-      }),
-      signal: AbortSignal.timeout(30000),
-    }
-  );
+    },
+    {
+      url: `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`,
+      model_id: 'eleven_multilingual_v2',
+      voice_settings: {
+        ...preset,
+        speed,
+      },
+    },
+  ];
 
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`ElevenLabs ${res.status}: ${errText.slice(0, 200)}`);
+  let lastErr = null;
+  for (const attempt of attempts) {
+    try {
+      const res = await fetch(attempt.url, {
+        method: 'POST',
+        headers: {
+          'xi-api-key': ENV.ELEVENLABS_API_KEY,
+          'Content-Type': 'application/json',
+          Accept: 'audio/mpeg',
+        },
+        body: JSON.stringify({
+          text,
+          model_id: attempt.model_id,
+          voice_settings: attempt.voice_settings,
+        }),
+        signal: AbortSignal.timeout(25000),
+      });
+
+      if (!res.ok) {
+        const errText = await res.text();
+        lastErr = new Error(`ElevenLabs ${attempt.model_id} ${res.status}: ${errText.slice(0, 200)}`);
+        continue;
+      }
+
+      const arrayBuffer = await res.arrayBuffer();
+      telemetry.recordTtsCall();
+      return Buffer.from(arrayBuffer);
+    } catch (err) {
+      lastErr = err;
+    }
   }
 
-  const arrayBuffer = await res.arrayBuffer();
-  telemetry.recordTtsCall();
-  return Buffer.from(arrayBuffer);
+  throw lastErr || new Error('ElevenLabs speech synthesis failed');
 }
