@@ -2,8 +2,9 @@ import React, { useEffect, useState } from 'react';
 import { Power, Plus, Radio } from 'lucide-react';
 
 const NAV_ITEMS = [
-  { id: 'hud', label: 'HUD' },
+  { id: 'team', label: 'TEAM' },
   { id: 'chat', label: 'CHAT' },
+  { id: 'hud', label: 'ORB' },
   { id: 'active', label: 'ACTIVE' },
   { id: 'tasks', label: 'TASKS' },
   { id: 'stats', label: 'STATS' },
@@ -20,6 +21,7 @@ const TopHudBar = React.memo(function TopHudBar({
   opencodeStatus,
   wakeStatus,
   runningTasksCount = 0,
+  workingAgentsCount = 0,
   onShutdown,
 }) {
   const [now, setNow] = useState(() => new Date());
@@ -159,7 +161,7 @@ const TopHudBar = React.memo(function TopHudBar({
                 <button
                   key={item.id}
                   onClick={() => onSelectTab(item.id)}
-                  className={`px-2 xl:px-2.5 py-0.5 rounded-full text-[9px] sm:text-[10px] xl:text-[11px] font-orbitron tracking-[0.08em] xl:tracking-[0.16em] whitespace-nowrap transition-all duration-200 cursor-pointer inline-flex items-center gap-1 ${
+                  className={`px-1.5 xl:px-2 py-0.5 rounded-full text-[9px] sm:text-[10px] xl:text-[11px] font-orbitron tracking-[0.06em] xl:tracking-[0.13em] whitespace-nowrap transition-all duration-200 cursor-pointer inline-flex items-center gap-1 ${
                     active
                       ? isHud
                         ? 'bg-[#5ce1ff]/20 text-[#9cf2ff] border border-[#5ce1ff]/50 shadow-[0_0_10px_rgba(92,225,255,0.28)]'
@@ -170,6 +172,11 @@ const TopHudBar = React.memo(function TopHudBar({
                   }`}
                 >
                   {item.label}
+                  {item.id === 'team' && workingAgentsCount > 0 && (
+                    <span className="px-1.5 py-px rounded-full text-[9px] font-mono-hud animate-pulse bg-emerald-500/25 text-emerald-300">
+                      {workingAgentsCount}
+                    </span>
+                  )}
                   {item.id === 'active' && runningTasksCount > 0 && (
                     <span
                       className={`px-1.5 py-px rounded-full text-[9px] font-mono-hud animate-pulse ${

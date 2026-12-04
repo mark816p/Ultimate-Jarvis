@@ -2,6 +2,7 @@ import { broadcastEvent } from './events.js';
 import * as conversationStore from './conversationStore.js';
 
 const TAB_ROUTES = [
+  { rx: /\b(team|employees?|agents?|coworkers?|openbot|workforce|home|main\s+screen)\b/i, tab: 'team', label: 'the Employee Agents Workspace' },
   { rx: /\b(memory|obsidian|vault|notes)\b/i, tab: 'memory', label: 'the Memory Vault' },
   { rx: /\b(stat|stats|statistics|telemetry|analytics)\b/i, tab: 'stats', label: 'Statistics' },
   { rx: /\b(active\s+tasks?|concurrent|claude\s+code)\b/i, tab: 'active', label: 'Active Tasks' },
@@ -9,7 +10,7 @@ const TAB_ROUTES = [
   { rx: /\b(skills?)\b/i, tab: 'tools', subTab: 'skills', label: 'Skills' },
   { rx: /\b(tools?|mcp|plugins?|servers?)\b/i, tab: 'tools', subTab: 'mcp', label: 'MCP Servers & Tools' },
   { rx: /\b(chat|conversation)\b/i, tab: 'chat', label: 'Chat' },
-  { rx: /\b(hud|orb|home|main\s+screen|reactor)\b/i, tab: 'hud', label: 'the Voice Orb HUD' },
+  { rx: /\b(hud|orb|voice\s+orb|reactor)\b/i, tab: 'hud', label: 'the Voice Orb HUD' },
 ];
 
 /**

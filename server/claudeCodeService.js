@@ -3,10 +3,13 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { ENV, ROOT_DIR, getSettings } from './config.js';
 import * as activeTasksManager from './activeTasksManager.js';
+import * as codingEngine from './codingEngine.js';
 
 /**
- * Execute a coding task via Claude Code CLI (`claude`) routed through OpenCode
- * using the currently selected OpenCode model. Supports parallel background execution.
+ * Execute a coding task via Claude Code CLI (`claude`), falling back seamlessly
+ * to our built-in Claude Code-grade agentic coding loop (`code_glob`, `code_grep`,
+ * `code_read`, `code_edit`, `code_write`, `code_bash`, `code_git`) if `claude` CLI
+ * is unauthenticated or unavailable.
  */
 export async function launchClaudeCodeTask({
   title,
@@ -19,7 +22,7 @@ export async function launchClaudeCodeTask({
   if (!cleanPrompt) throw new Error('Coding prompt is required');
 
   const settings = getSettings();
-  const targetModel = model || settings.opencodeModel || 'claude-sonnet-4-6';
+  const targetModel = model || settings.geminiModel || 'gemini-flash-latest';
 
   let workingDir = ROOT_DIR;
   if (cwd && String(cwd).trim()) {
@@ -30,101 +33,120 @@ export async function launchClaudeCodeTask({
   }
 
   const task = activeTasksManager.createTask({
-    title: title || `Claude Code: ${cleanPrompt.slice(0, 64)}`,
+    title: title || `Code Agent: ${cleanPrompt.slice(0, 64)}`,
     type: 'claude-code',
     model: targetModel,
     cwd: workingDir,
   });
 
-  activeTasksManager.appendLog(
-    task.id,
-    `[Claude Code] Starting in ${workingDir} with OpenCode model ${targetModel}`
-  );
+  const runAgenticFallback = async (reason = null) => {
+    if (reason) {
+      activeTasksManager.appendLog(
+        task.id,
+        `[Coding Engine] Switching to built-in Claude Code-grade agentic engine (${reason})`
+      );
+    }
+    const llmService = await import('./llmService.js');
+    const boundTools = codingEngine.getCodingToolDefinitions().map((t) => ({
+      ...t,
+      execute: (args) => codingEngine.executeCodingTool(t.fnName, args, workingDir),
+    }));
 
-  const args = [
-    '-p',
-    '--model',
-    targetModel,
-    '--dangerously-skip-permissions',
-    '--output-format',
-    'text',
-  ];
+    const sysPrompt = `You are a Staff Software Engineer operating inside ${workingDir} with full Claude Code-grade tools (code_glob, code_grep, code_read, code_edit, code_write, code_bash, code_git).
+Rules:
+1. Explore with code_glob and code_grep first, and ALWAYS read target files with code_read before editing.
+2. Prefer surgical edits via code_edit over full rewrites unless creating a new file.
+3. Verify changes with code_bash (tests/build/syntax check) or code_git diff when appropriate.
+4. Conclude with a concise summary of root cause, exact changes made, and verification results.`;
 
-  const env = {
-    ...process.env,
-    ANTHROPIC_BASE_URL: ENV.OPENCODE_BASE_URL,
-    ANTHROPIC_AUTH_TOKEN: ENV.OPENCODE_API_KEY,
-    ANTHROPIC_API_KEY: ENV.OPENCODE_API_KEY,
-    CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT: '1',
-    DISABLE_TELEMETRY: '1',
+    const res = await llmService.chat({
+      messages: [{ role: 'user', content: cleanPrompt }],
+      source: 'claude_code_agent',
+      customSystemInstruction: sysPrompt,
+      extraTools: boundTools,
+      skipMemoryExtract: true,
+      onToolCall: (tc) => {
+        activeTasksManager.appendLog(
+          task.id,
+          `[Tool ${tc.ok ? 'OK' : 'ERR'}] ${tc.name}: ${tc.preview}`
+        );
+      },
+    });
+
+    activeTasksManager.appendLog(task.id, res.reply);
+    return activeTasksManager.completeTask(task.id, res.reply);
   };
 
-  const runPromise = new Promise((resolve, reject) => {
-    const child = spawn('claude', args, {
-      cwd: workingDir,
-      env,
-      shell: true,
-      windowsHide: true,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
+  const runCliOrFallback = async () => {
+    if (process.env.ANTHROPIC_API_KEY) {
+      activeTasksManager.appendLog(
+        task.id,
+        `[Claude Code CLI] Starting in ${workingDir}`
+      );
+      try {
+        return await new Promise((resolve, reject) => {
+          const child = spawn(
+            'claude',
+            ['-p', '--dangerously-skip-permissions', '--output-format', 'text'],
+            {
+              cwd: workingDir,
+              env: { ...process.env, DISABLE_TELEMETRY: '1' },
+              shell: true,
+              windowsHide: true,
+              stdio: ['pipe', 'pipe', 'pipe'],
+            }
+          );
 
-    child.stdin.write(cleanPrompt);
-    child.stdin.end();
+          child.stdin.write(cleanPrompt);
+          child.stdin.end();
+          activeTasksManager.attachProcess(task.id, child.pid);
 
-    activeTasksManager.attachProcess(task.id, child.pid);
+          let stdoutBuf = '';
+          let stderrBuf = '';
 
-    let stdoutBuf = '';
-    let stderrBuf = '';
+          const signal = activeTasksManager.getAbortSignal(task.id);
+          if (signal) {
+            signal.addEventListener('abort', () => {
+              try {
+                child.kill('SIGTERM');
+              } catch {}
+            });
+          }
 
-    const signal = activeTasksManager.getAbortSignal(task.id);
-    if (signal) {
-      signal.addEventListener('abort', () => {
-        try {
-          child.kill('SIGTERM');
-        } catch {}
-      });
+          child.stdout?.on('data', (chunk) => {
+            const txt = chunk.toString();
+            stdoutBuf += txt;
+            activeTasksManager.appendLog(task.id, txt);
+          });
+
+          child.stderr?.on('data', (chunk) => {
+            stderrBuf += chunk.toString();
+          });
+
+          child.on('error', reject);
+          child.on('close', (code) => {
+            if (activeTasksManager.getTask(task.id)?.status === 'cancelled') {
+              resolve(activeTasksManager.getTask(task.id));
+              return;
+            }
+            if (code === 0 && stdoutBuf.trim()) {
+              resolve(activeTasksManager.completeTask(task.id, stdoutBuf.trim()));
+            } else {
+              reject(new Error(stderrBuf.trim() || `Exit code ${code}`));
+            }
+          });
+        });
+      } catch (cliErr) {
+        return await runAgenticFallback(cliErr.message.slice(0, 120));
+      }
     }
 
-    child.stdout?.on('data', (chunk) => {
-      const txt = chunk.toString();
-      stdoutBuf += txt;
-      activeTasksManager.appendLog(task.id, txt);
-    });
+    return await runAgenticFallback('native agentic coding engine active');
+  };
 
-    child.stderr?.on('data', (chunk) => {
-      const txt = chunk.toString();
-      stderrBuf += txt;
-      const filtered = txt
-        .split(/\r?\n/)
-        .filter((l) => l.trim() && !l.includes('unrecognized_model') && !l.includes('modelPicker row'))
-        .join('\n');
-      if (filtered) {
-        activeTasksManager.appendLog(task.id, `[stderr] ${filtered}`);
-      }
-    });
-
-    child.on('error', (err) => {
-      const failed = activeTasksManager.failTask(task.id, err.message);
-      reject(new Error(failed?.error || err.message));
-    });
-
-    child.on('close', (code) => {
-      const finalOut = stdoutBuf.trim() || stderrBuf.trim();
-      if (activeTasksManager.getTask(task.id)?.status === 'cancelled') {
-        resolve(activeTasksManager.getTask(task.id));
-        return;
-      }
-      if (code === 0) {
-        const done = activeTasksManager.completeTask(task.id, finalOut || 'Completed.');
-        resolve(done);
-      } else {
-        const failed = activeTasksManager.failTask(
-          task.id,
-          finalOut || `Claude Code exited with code ${code}`
-        );
-        reject(new Error(failed?.error || `Exit code ${code}`));
-      }
-    });
+  const runPromise = runCliOrFallback().catch((err) => {
+    activeTasksManager.failTask(task.id, err.message);
+    throw err;
   });
 
   if (!waitForCompletion) {
@@ -134,7 +156,7 @@ export async function launchClaudeCodeTask({
       status: 'running',
       model: targetModel,
       cwd: workingDir,
-      message: `Claude Code task started in parallel (ID: ${task.id}) using ${targetModel}.`,
+      message: `Coding agent task started in parallel (ID: ${task.id}) in ${workingDir}.`,
     };
   }
 

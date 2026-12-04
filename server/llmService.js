@@ -321,7 +321,8 @@ function buildSystemInstruction(memoryContext, skillsInfo, { source = 'chat', ex
 
   prompt += `\n\n# App Control Capabilities
 - You can directly control the entire J.A.R.V.I.S. application via your native \`jarvis__*\` tools whenever requested by voice or text:
-  - Navigate tabs (\`jarvis__navigate_tab\`: \`hud\`, \`chat\`, \`active\`, \`tasks\`, \`stats\`, \`memory\`, \`tools\`).
+  - Navigate tabs (\`jarvis__navigate_tab\`: \`team\`, \`chat\`, \`hud\`, \`active\`, \`tasks\`, \`stats\`, \`memory\`, \`tools\`).
+  - Full Claude Code-grade software engineering (\`jarvis__code_glob\`, \`jarvis__code_grep\`, \`jarvis__code_read\`, \`jarvis__code_edit\`, \`jarvis__code_write\`, \`jarvis__code_bash\`, \`jarvis__code_git\`). Always inspect files with \`jarvis__code_read\` before calling \`jarvis__code_edit\`.
   - List, connect, disconnect, or add MCP servers (\`jarvis__mcp_manage\`).
   - List, enable, disable, or pin skills (\`jarvis__skills_manage\`).
   - Create, list, complete, run, or delete tasks & scheduled automations (\`jarvis__tasks_manage\`).
@@ -402,7 +403,33 @@ function sanitizeSchemaForGemini(schema) {
   return out;
 }
 
+function buildToolCallRecord(fnName, execRes) {
+  const rec = {
+    name: execRes.toolName || fnName,
+    server: execRes.serverName || 'MCP',
+    ok: Boolean(execRes.ok),
+    preview: String(execRes.output || '').slice(0, 220),
+  };
+  if (execRes.fileChanged) rec.fileChanged = execRes.fileChanged;
+  if (execRes.skillCreated) rec.skillCreated = execRes.skillCreated;
+  if (execRes.teamHandoff) rec.teamHandoff = execRes.teamHandoff;
+  return rec;
+}
+
 async function executeMcpToolCall(toolMap, fnName, args) {
+  const meta = toolMap.get(fnName);
+  if (meta && typeof meta.execute === 'function') {
+    try {
+      return await meta.execute(args || {});
+    } catch (err) {
+      return {
+        ok: false,
+        serverName: meta.serverName || 'Team',
+        toolName: meta.toolName || fnName,
+        output: `Error: ${err.message}`,
+      };
+    }
+  }
   if (fnName && fnName.startsWith('jarvis__')) {
     try {
       return await nativeTools.executeNativeTool(fnName, args, dispatchParallelAiTask);
@@ -415,7 +442,6 @@ async function executeMcpToolCall(toolMap, fnName, args) {
       };
     }
   }
-  const meta = toolMap.get(fnName);
   if (!meta) {
     return { ok: false, output: `Tool "${fnName}" is not registered.` };
   }
@@ -437,12 +463,35 @@ async function executeMcpToolCall(toolMap, fnName, args) {
   }
 }
 
-async function callGemini({ model, systemInstruction, messages, mcpTools = [] }) {
-  const requested = (model || 'gemini-flash-latest').replace(/^models\//, '');
-  const candidates = [requested];
-  for (const alt of ['gemini-flash-latest', 'gemini-flash-lite-latest']) {
-    if (!candidates.includes(alt)) candidates.push(alt);
+const deadGeminiModels = new Map();
+const GEMINI_DEAD_TTL_MS = 5 * 60 * 1000;
+
+function markGeminiModelDead(modelId) {
+  if (modelId) deadGeminiModels.set(modelId, Date.now());
+}
+
+function isGeminiModelDead(modelId) {
+  const ts = deadGeminiModels.get(modelId);
+  if (!ts) return false;
+  if (Date.now() - ts > GEMINI_DEAD_TTL_MS) {
+    deadGeminiModels.delete(modelId);
+    return false;
   }
+  return true;
+}
+
+function buildGeminiCandidates(model) {
+  const requested = (model || 'gemini-3.5-flash').replace(/^models\//, '');
+  const raw = [requested];
+  for (const alt of ['gemini-3.5-flash', 'gemini-flash-lite-latest']) {
+    if (!raw.includes(alt)) raw.push(alt);
+  }
+  const healthy = raw.filter((m) => !isGeminiModelDead(m));
+  return healthy.length > 0 ? healthy : raw;
+}
+
+async function callGemini({ model, systemInstruction, messages, mcpTools = [], onToolCall = null }) {
+  const candidates = buildGeminiCandidates(model);
 
   const toolMap = new Map(mcpTools.map((t) => [t.fnName, t]));
   const geminiTools =
@@ -474,28 +523,37 @@ async function callGemini({ model, systemInstruction, messages, mcpTools = [] })
     const executedCalls = [];
     let modelUnavailable = false;
 
-    for (let round = 0; round < 4; round++) {
+    for (let round = 0; round < 12; round++) {
       const body = {
         systemInstruction: { parts: [{ text: systemInstruction }] },
         contents,
         generationConfig: {
           temperature: 0.7,
-          maxOutputTokens: 2048,
+          maxOutputTokens: 8192,
         },
       };
       if (geminiTools) body.tools = geminiTools;
 
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(45000),
-      });
+      let res;
+      try {
+        res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(18000),
+        });
+      } catch (fetchErr) {
+        lastErr = fetchErr;
+        markGeminiModelDead(cleanModel);
+        modelUnavailable = true;
+        break;
+      }
 
       if (!res.ok) {
         const errText = await res.text();
         lastErr = new Error(`Gemini API ${res.status}: ${errText.slice(0, 240)}`);
         if ([404, 429, 503].includes(res.status)) {
+          markGeminiModelDead(cleanModel);
           modelUnavailable = true;
           break;
         }
@@ -519,14 +577,12 @@ async function callGemini({ model, systemInstruction, messages, mcpTools = [] })
           })
         );
         const responseParts = execResults.map(({ fc, execRes }) => {
-          executedCalls.push({
-            name: execRes.toolName || fc.name,
-            server: execRes.serverName || 'MCP',
-            ok: execRes.ok,
-            preview: execRes.output.slice(0, 180),
-          });
+          const rec = buildToolCallRecord(fc.name, execRes);
+          executedCalls.push(rec);
+          if (onToolCall) onToolCall(rec);
           return {
             functionResponse: {
+              ...(fc.id ? { id: fc.id } : {}),
               name: fc.name,
               response: { result: execRes.output },
             },
@@ -556,12 +612,15 @@ async function callGemini({ model, systemInstruction, messages, mcpTools = [] })
   throw lastErr || new Error('Gemini API request failed');
 }
 
-async function callGeminiStream({ model, systemInstruction, messages, mcpTools = [], onDelta }) {
-  const requested = (model || 'gemini-flash-latest').replace(/^models\//, '');
-  const candidates = [requested];
-  for (const alt of ['gemini-flash-latest', 'gemini-flash-lite-latest']) {
-    if (!candidates.includes(alt)) candidates.push(alt);
-  }
+async function callGeminiStream({
+  model,
+  systemInstruction,
+  messages,
+  mcpTools = [],
+  onDelta,
+  onToolCall = null,
+}) {
+  const candidates = buildGeminiCandidates(model);
 
   const toolMap = new Map(mcpTools.map((t) => [t.fnName, t]));
   const geminiTools =
@@ -594,28 +653,40 @@ async function callGeminiStream({ model, systemInstruction, messages, mcpTools =
     let modelUnavailable = false;
     let streamedAnyText = '';
 
-    for (let round = 0; round < 4; round++) {
+    for (let round = 0; round < 12; round++) {
       const body = {
         systemInstruction: { parts: [{ text: systemInstruction }] },
         contents,
         generationConfig: {
           temperature: 0.7,
-          maxOutputTokens: 2048,
+          maxOutputTokens: 8192,
         },
       };
       if (geminiTools) body.tools = geminiTools;
 
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(45000),
-      });
+      let res;
+      try {
+        res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(18000),
+        });
+      } catch (fetchErr) {
+        lastErr = fetchErr;
+        if (!streamedAnyText) {
+          markGeminiModelDead(cleanModel);
+          modelUnavailable = true;
+          break;
+        }
+        throw lastErr;
+      }
 
       if (!res.ok || !res.body) {
         const errText = await res.text().catch(() => '');
         lastErr = new Error(`Gemini API ${res.status}: ${errText.slice(0, 240)}`);
         if (!streamedAnyText && [404, 429, 503].includes(res.status)) {
+          markGeminiModelDead(cleanModel);
           modelUnavailable = true;
           break;
         }
@@ -681,14 +752,12 @@ async function callGeminiStream({ model, systemInstruction, messages, mcpTools =
           })
         );
         const responseParts = execResults.map(({ fc, execRes }) => {
-          executedCalls.push({
-            name: execRes.toolName || fc.name,
-            server: execRes.serverName || 'MCP',
-            ok: execRes.ok,
-            preview: execRes.output.slice(0, 180),
-          });
+          const rec = buildToolCallRecord(fc.name, execRes);
+          executedCalls.push(rec);
+          if (onToolCall) onToolCall(rec);
           return {
             functionResponse: {
+              ...(fc.id ? { id: fc.id } : {}),
               name: fc.name,
               response: { result: execRes.output },
             },
@@ -717,7 +786,7 @@ async function callGeminiStream({ model, systemInstruction, messages, mcpTools =
   throw lastErr || new Error('Gemini streaming API request failed');
 }
 
-async function callOpencode({ model, systemInstruction, messages, mcpTools = [] }) {
+async function callOpencode({ model, systemInstruction, messages, mcpTools = [], onToolCall = null }) {
   if (!ENV.OPENCODE_API_KEY) {
     throw new Error('OPENCODE_API_KEY is not configured');
   }
@@ -743,7 +812,7 @@ async function callOpencode({ model, systemInstruction, messages, mcpTools = [] 
   let totalTokens = 0;
   const executedCalls = [];
 
-  for (let round = 0; round < 4; round++) {
+  for (let round = 0; round < 12; round++) {
     const payload = {
       model: targetModel,
       messages: convo,
@@ -798,12 +867,9 @@ async function callOpencode({ model, systemInstruction, messages, mcpTools = [] 
       );
 
       for (const { tc, fnName, execRes } of execResults) {
-        executedCalls.push({
-          name: execRes.toolName || fnName,
-          server: execRes.serverName || 'MCP',
-          ok: execRes.ok,
-          preview: execRes.output.slice(0, 180),
-        });
+        const rec = buildToolCallRecord(fnName, execRes);
+        executedCalls.push(rec);
+        if (onToolCall) onToolCall(rec);
         convo.push({
           role: 'tool',
           tool_call_id: tc.id,
@@ -890,6 +956,10 @@ export async function chat({
   overrideProvider = null,
   overrideModel = null,
   extraSystemContext = '',
+  customSystemInstruction = null,
+  extraTools = null,
+  onToolCall = null,
+  skipMemoryExtract = false,
 }) {
   const settings = getSettings();
   const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
@@ -909,14 +979,17 @@ export async function chat({
   const memoryContext = obsidianMemory.buildContext(lastUserMsg);
   const skillsInfo =
     source === 'scheduler' ? { active: [], catalog: [] } : skillsManager.resolveActiveSkills(lastUserMsg);
-  const mcpTools =
+  const baseTools =
     source === 'scheduler' || source === 'parallel_task'
       ? []
       : [...nativeTools.getNativeTools(dispatchParallelAiTask), ...mcpManager.getAllActiveTools()];
-  const systemInstruction = buildSystemInstruction(memoryContext, skillsInfo, {
-    source,
-    extraSystemContext,
-  });
+  const mcpTools = Array.isArray(extraTools) ? extraTools : baseTools;
+  const systemInstruction = customSystemInstruction
+    ? `${customSystemInstruction}${memoryContext ? `\n\n# Persistent Obsidian Memory Context\n${memoryContext}` : ''}${extraSystemContext ? `\n\n${extraSystemContext}` : ''}`
+    : buildSystemInstruction(memoryContext, skillsInfo, {
+        source,
+        extraSystemContext,
+      });
 
   const t0 = Date.now();
   let actualProvider = chosen.provider;
@@ -936,6 +1009,7 @@ export async function chat({
         systemInstruction,
         messages,
         mcpTools,
+        onToolCall,
       });
     } else {
       result = await callGemini({
@@ -943,6 +1017,7 @@ export async function chat({
         systemInstruction,
         messages,
         mcpTools,
+        onToolCall,
       });
     }
   } catch (primaryErr) {
@@ -955,6 +1030,7 @@ export async function chat({
         systemInstruction,
         messages,
         mcpTools,
+        onToolCall,
       });
     } else {
       telemetry.recordRequest({
@@ -979,7 +1055,7 @@ export async function chat({
     status: 'ok',
   });
 
-  if (source !== 'scheduler' && lastUserMsg) {
+  if (!skipMemoryExtract && source !== 'scheduler' && lastUserMsg) {
     obsidianMemory
       .recordAndExtractTurn(
         lastUserMsg,
@@ -997,7 +1073,7 @@ export async function chat({
     latencyMs,
     tokens: result.tokens,
     fallbackNotice,
-    memoryUpdated: source !== 'scheduler',
+    memoryUpdated: !skipMemoryExtract && source !== 'scheduler',
     activeSkills: skillsInfo.active.map((s) => ({ id: s.id, slug: s.slug, name: s.name })),
     toolCalls: result.toolCalls || [],
   };
@@ -1012,7 +1088,11 @@ export async function chatStream({
   overrideProvider = null,
   overrideModel = null,
   extraSystemContext = '',
+  customSystemInstruction = null,
+  extraTools = null,
   onDelta = null,
+  onToolCall = null,
+  skipMemoryExtract = false,
 }) {
   const settings = getSettings();
   const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
@@ -1032,14 +1112,17 @@ export async function chatStream({
   const memoryContext = obsidianMemory.buildContext(lastUserMsg);
   const skillsInfo =
     source === 'scheduler' ? { active: [], catalog: [] } : skillsManager.resolveActiveSkills(lastUserMsg);
-  const mcpTools =
+  const baseTools =
     source === 'scheduler' || source === 'parallel_task'
       ? []
       : [...nativeTools.getNativeTools(dispatchParallelAiTask), ...mcpManager.getAllActiveTools()];
-  const systemInstruction = buildSystemInstruction(memoryContext, skillsInfo, {
-    source,
-    extraSystemContext,
-  });
+  const mcpTools = Array.isArray(extraTools) ? extraTools : baseTools;
+  const systemInstruction = customSystemInstruction
+    ? `${customSystemInstruction}${memoryContext ? `\n\n# Persistent Obsidian Memory Context\n${memoryContext}` : ''}${extraSystemContext ? `\n\n${extraSystemContext}` : ''}`
+    : buildSystemInstruction(memoryContext, skillsInfo, {
+        source,
+        extraSystemContext,
+      });
 
   const t0 = Date.now();
   let actualProvider = chosen.provider;
@@ -1060,6 +1143,7 @@ export async function chatStream({
         systemInstruction,
         messages,
         mcpTools,
+        onToolCall,
       });
       if (onDelta && result.text) onDelta(result.text);
     } else {
@@ -1069,6 +1153,7 @@ export async function chatStream({
         messages,
         mcpTools,
         onDelta,
+        onToolCall,
       });
     }
   } catch (primaryErr) {
@@ -1082,6 +1167,7 @@ export async function chatStream({
         messages,
         mcpTools,
         onDelta,
+        onToolCall,
       });
     } else {
       telemetry.recordRequest({
@@ -1106,7 +1192,7 @@ export async function chatStream({
     status: 'ok',
   });
 
-  if (source !== 'scheduler' && lastUserMsg) {
+  if (!skipMemoryExtract && source !== 'scheduler' && lastUserMsg) {
     obsidianMemory
       .recordAndExtractTurn(
         lastUserMsg,
@@ -1124,7 +1210,7 @@ export async function chatStream({
     latencyMs,
     tokens: result.tokens,
     fallbackNotice,
-    memoryUpdated: source !== 'scheduler',
+    memoryUpdated: !skipMemoryExtract && source !== 'scheduler',
     activeSkills: skillsInfo.active.map((s) => ({ id: s.id, slug: s.slug, name: s.name })),
     toolCalls: result.toolCalls || [],
   };

@@ -1,7 +1,7 @@
 {
   "name": "jarvis-assistant",
-  "version": "2.5.0",
-  "description": "J.A.R.V.I.S. AI Assistant with Unified Top Bar, 1:1 HUD Orb, Warm Dark Workspace, Local faster-whisper + webrtcvad STT, Streaming LLM & TTS + LRU Cache, Persistent Multi-Restart Conversations, and Obsidian Memory",
+  "version": "2.6.0",
+  "description": "J.A.R.V.I.S. AI Assistant with OpenBot Employee Agents & Channels Primary Workspace, Claude Code-Grade Agentic Coding Engine, Secondary HUD Voice Orb, Local faster-whisper + webrtcvad STT, Streaming LLM & TTS, and Obsidian Memory",
   "type": "module",
   "scripts": {
     "dev:client": "vite --config client/vite.config.js",

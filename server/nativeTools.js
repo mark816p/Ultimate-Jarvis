@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import * as appControl from './appControlService.js';
 import * as browserControl from './browserControlService.js';
 import * as claudeCodeService from './claudeCodeService.js';
+import * as codingEngine from './codingEngine.js';
 import * as activeTasksManager from './activeTasksManager.js';
 import * as mcpManager from './mcpManager.js';
 import * as skillsManager from './skillsManager.js';
@@ -181,13 +182,13 @@ export function getNativeTools(dispatchAiTaskFn) {
       serverName: 'App UI',
       toolName: 'navigate_tab',
       description:
-        'Switch the J.A.R.V.I.S. interface to a specific tab or view (hud = Voice Orb, chat = Chat, active = Active Tasks, tasks = Tasks & Schedules, stats = Statistics, memory = Obsidian Memory Vault, tools = MCP Servers & Skills).',
+        'Switch the J.A.R.V.I.S. interface to a specific tab or view (team = Primary Employee Agents & Channels Workspace, chat = Chat, hud = Voice Orb HUD, active = Active Tasks, tasks = Tasks & Schedules, stats = Statistics, memory = Obsidian Memory Vault, tools = MCP Servers & Skills).',
       inputSchema: {
         type: 'object',
         properties: {
           tab: {
             type: 'string',
-            enum: ['hud', 'chat', 'active', 'tasks', 'stats', 'memory', 'tools'],
+            enum: ['team', 'chat', 'hud', 'active', 'tasks', 'stats', 'memory', 'tools'],
             description: 'Target tab ID',
           },
           subTab: {
@@ -199,6 +200,7 @@ export function getNativeTools(dispatchAiTaskFn) {
         required: ['tab'],
       },
     },
+    ...codingEngine.getCodingToolDefinitions(),
     {
       fnName: 'jarvis__mcp_manage',
       serverId: 'native',
@@ -450,8 +452,10 @@ export async function executeNativeTool(fnName, args = {}, dispatchAiTaskFn) {
       };
     }
     case 'jarvis__navigate_tab': {
-      const tab = String(args.tab || 'hud').toLowerCase();
-      const valid = ['hud', 'chat', 'active', 'tasks', 'stats', 'memory', 'tools'];
+      let tab = String(args.tab || 'team').toLowerCase();
+      if (tab === 'orb') tab = 'hud';
+      if (tab === 'employees' || tab === 'agents') tab = 'team';
+      const valid = ['team', 'chat', 'hud', 'active', 'tasks', 'stats', 'memory', 'tools'];
       if (!valid.includes(tab)) {
         throw new Error(`Invalid tab "${tab}". Valid tabs: ${valid.join(', ')}`);
       }
@@ -926,7 +930,10 @@ export async function executeNativeTool(fnName, args = {}, dispatchAiTaskFn) {
       }
       throw new Error(`Unsupported clipboard action: ${args.action}`);
     }
-    default:
+    default: {
+      const codingRes = await codingEngine.executeCodingTool(fnName, args);
+      if (codingRes) return codingRes;
       return { ok: false, serverName: 'System', toolName: fnName, output: `Unknown native tool: ${fnName}` };
+    }
   }
 }

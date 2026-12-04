@@ -11,3 +11,7 @@ _Automatically curated by J.A.R.V.I.S. from conversations._
 - The user's project codename is Project Helios.
 - The project codename is Project Helios.
 - Project Helios is a designated strategic initiative currently in development.
+- Package version in package.json is 2.6.0.
+- Coding engine server modules are server/claudeCodeService.js and server/codingEngine.js.
+- Employee system module is server/employeeSystem.js.
+- Saved warm-dark UI design rules to Knowledge Manager under topic Warm-Dark-Tokens.

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import TopHudBar from './components/TopHudBar';
 import BottomHudBar from './components/BottomHudBar';
 import HudHome from './components/HudHome';
+import TeamWorkspacePage from './components/TeamWorkspacePage';
 import ChatPanel from './components/ChatPanel';
 import TasksPage from './components/TasksPage';
 import StatisticsPage from './components/StatisticsPage';
@@ -11,7 +12,7 @@ import ActiveTasksPage from './components/ActiveTasksPage';
 import { useVoiceEngine } from './hooks/useVoiceEngine';
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('hud');
+  const [activeTab, setActiveTab] = useState('team');
   const [toolsSubTab, setToolsSubTab] = useState('mcp');
   const [telemetry, setTelemetry] = useState({ cpu: 0, ram: 0, netKbps: 0 });
   const [opencodeStatus, setOpencodeStatus] = useState({ status: 'ready' });
@@ -43,7 +44,18 @@ export default function App() {
   const [memoryTick, setMemoryTick] = useState(0);
   const [toolTick, setToolTick] = useState(0);
   const [activeTasks, setActiveTasks] = useState([]);
+  const [team, setTeam] = useState({ employees: [], channels: [], workingIds: [] });
   const [shutdownBanner, setShutdownBanner] = useState(false);
+
+  const loadTeam = useCallback(async () => {
+    try {
+      const res = await fetch('/api/team');
+      if (res.ok) {
+        const data = await res.json();
+        setTeam(data);
+      }
+    } catch {}
+  }, []);
 
   const loadActiveTasks = useCallback(async () => {
     try {
@@ -116,8 +128,9 @@ export default function App() {
       setWakeStatus(wd);
     }
     loadActiveTasks();
+    loadTeam();
     loadModels(false);
-  }, [loadActiveTasks, loadModels]);
+  }, [loadActiveTasks, loadTeam, loadModels]);
 
   useEffect(() => {
     loadInitial();
@@ -211,6 +224,22 @@ export default function App() {
     es.addEventListener('active_task_updated', () => {
       loadActiveTasks();
     });
+    es.addEventListener('team_updated', () => {
+      loadTeam();
+    });
+    es.addEventListener('team_status', (e) => {
+      try {
+        const { workingIds = [] } = JSON.parse(e.data);
+        setTeam((prev) => ({
+          ...prev,
+          workingIds,
+          employees: (prev.employees || []).map((emp) => ({
+            ...emp,
+            status: workingIds.includes(emp.id) ? 'working' : 'idle',
+          })),
+        }));
+      } catch {}
+    });
     es.addEventListener('active_task_log', (e) => {
       try {
         const { id, lines } = JSON.parse(e.data);
@@ -226,7 +255,7 @@ export default function App() {
       clearInterval(tId);
       es.close();
     };
-  }, [loadActiveTasks, loadChatHistory, loadInitial, loadModels]);
+  }, [loadActiveTasks, loadChatHistory, loadInitial, loadModels, loadTeam]);
 
   const handleToggleWake = useCallback(async () => {
     const res = await fetch('/api/wake/toggle', {
@@ -369,6 +398,14 @@ export default function App() {
               m.id === assistantId ? { ...m, content: `${m.content}${payload.text}` } : m
             )
           );
+        } else if (eventName === 'tool_call') {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId
+                ? { ...m, toolCalls: [...(m.toolCalls || []), payload] }
+                : m
+            )
+          );
         } else if (eventName === 'done') {
           finalData = payload;
         } else if (eventName === 'error') {
@@ -503,6 +540,7 @@ export default function App() {
         opencodeStatus={opencodeStatus}
         wakeStatus={wakeStatus}
         runningTasksCount={runningTasksCount}
+        workingAgentsCount={team.workingIds?.length || 0}
         onShutdown={handleShutdown}
       />
 
@@ -522,6 +560,17 @@ export default function App() {
         key={activeTab}
         className="animate-tab-enter flex-1 flex flex-col min-h-0 lg:overflow-hidden"
       >
+        {activeTab === 'team' && (
+          <TeamWorkspacePage
+            team={team}
+            onRefreshTeam={loadTeam}
+            voiceState={voiceState}
+            onToggleMic={startListening}
+            onSpeakText={speakText}
+            settings={settings}
+          />
+        )}
+
         {activeTab === 'hud' && (
           <HudHome
             voiceState={voiceState}

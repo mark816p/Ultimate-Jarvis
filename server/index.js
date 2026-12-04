@@ -27,6 +27,7 @@ import * as browserControl from './browserControlService.js';
 import * as claudeCodeService from './claudeCodeService.js';
 import * as wakeWordService from './wakeWordService.js';
 import * as voiceReflexes from './voiceReflexes.js';
+import * as employeeSystem from './employeeSystem.js';
 
 const app = express();
 app.use(cors());
@@ -267,10 +268,101 @@ app.post('/api/chat/stream', async (req, res) => {
       overrideModel,
       extraSystemContext,
       onDelta: (chunk) => sendSse('delta', { text: chunk }),
+      onToolCall: (tc) => sendSse('tool_call', tc),
     });
 
     appendChatExchange(lastUser?.content || '', result, source);
     conversationStore.maybeUpdateRollingSummary(llmService.runSmallTask).catch(() => {});
+
+    sendSse('done', result);
+    if (!res.writableEnded) res.end();
+  } catch (err) {
+    if (!res.headersSent) {
+      res.status(500).json({ error: err.message });
+    } else {
+      sendSse('error', { error: err.message });
+      if (!res.writableEnded) res.end();
+    }
+  }
+});
+
+// --- OpenBot Employee Agents & Channels Workspace ---
+
+app.get('/api/team', (_req, res) => {
+  res.json(employeeSystem.getTeamState());
+});
+
+app.post('/api/team/employees', (req, res) => {
+  try {
+    const emp = employeeSystem.createEmployee(req.body || {});
+    res.json({ employee: emp, team: employeeSystem.getTeamState() });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/team/employees/:id', (req, res) => {
+  try {
+    const emp = employeeSystem.updateEmployee(req.params.id, req.body || {});
+    res.json({ employee: emp, team: employeeSystem.getTeamState() });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/team/employees/:id', (req, res) => {
+  try {
+    const team = employeeSystem.deleteEmployee(req.params.id);
+    res.json({ ok: true, team });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/team/channels', (req, res) => {
+  try {
+    const ch = employeeSystem.createChannel(req.body || {});
+    res.json({ channel: ch, team: employeeSystem.getTeamState() });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/team/clear', (req, res) => {
+  try {
+    const { targetType = 'employee', targetId } = req.body || {};
+    const team = employeeSystem.clearThread(targetType, targetId);
+    res.json({ ok: true, team });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/team/message/stream', async (req, res) => {
+  const sendSse = (event, payload) => {
+    if (res.writableEnded) return;
+    res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+  };
+
+  try {
+    const { targetType = 'employee', targetId, message } = req.body || {};
+    if (!targetId || !message || !String(message).trim()) {
+      return res.status(400).json({ error: 'targetId and message are required' });
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const result = await employeeSystem.streamTeamMessage({
+      targetType,
+      targetId,
+      message,
+      onAgentStart: (agent) => sendSse('agent_start', agent),
+      onDelta: (chunk) => sendSse('delta', { text: chunk }),
+      onToolCall: (tc) => sendSse('tool_call', tc),
+    });
 
     sendSse('done', result);
     if (!res.writableEnded) res.end();
