@@ -4,7 +4,11 @@ A full-stack **J.A.R.V.I.S.** AI Assistant featuring a 1:1 cyan-on-black HUD, du
 
 ## Highlights
 - **Unified Top Bar & Dual Theme**: Seamless 60fps transitions from the 1:1 cyan-on-black Arc Reactor HUD Orb to Warm Dark Claude/ChatGPT workspace tabs (`Chat`, `Active Tasks`, `Tasks`, `Stats`, `Memory`, `Tools`).
-- **Instant Hybrid Voice + Reflexes**: Parallel Web Speech interim streaming + warm mic + 650ms/520ms VAD + sub-10ms deterministic voice reflexes + ElevenLabs `eleven_flash_v2_5` (~700ms) + 85ms acoustic wake chime.
+- **Instant Hybrid Voice + Reflexes (v2.7.0)**:
+  - Instant `"Hey Jarvis"` wake-word detection via **openWakeWord** (`onnx`) paired with a **webrtcvad** endpointing frontend (300ms hangover, zero RMS-noise stalls).
+  - Browser-side **Silero VAD v5** (`@ricky0123/vad-web` AudioWorklet) + raw 16kHz PCM `/api/stt` upload + parallel Web Speech interim streaming.
+  - **Streaming Sentence-Level TTS**: `/api/chat/stream` tokens chunked at sentence boundaries directly into an eager ElevenLabs `eleven_flash_v2_5` prefetch queue / single `ffplay` pipe, backed by fast `gemini-flash-lite-latest` voice routing.
+  - Python voice dependencies are listed in `server/requirements-voice.txt` (`pip install -r server/requirements-voice.txt`).
 - **Always-On Headless Wake Word & Conversation Jumping**: Continuously listens in the background via `ffmpeg` + VAD with a 45s fresh rolling transcript window and phonetic `"Jarvis"` hotword correction.
 - **Every-Turn Obsidian Memory**: Immediate synchronous writes to `Memory/Conversation-Memory.md` and `Daily/YYYY-MM-DD.md` plus async curation into `Memory/Facts.md`, `Profile/User-Profile.md`, and `Knowledge/*.md`.
 - **Desktop & Knowledge Tools**: Live weather (`jarvis__get_weather`), Wikipedia/DDG info (`jarvis__web_search_info`), real system diagnostics (`jarvis__system_diagnostics`), clipboard (`jarvis__clipboard_manage`), Windows apps, Playwright browser, Claude Code, MCP, and local Ollama auto-discovery.

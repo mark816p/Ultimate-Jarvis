@@ -380,8 +380,10 @@ app.post('/api/team/message/stream', async (req, res) => {
 
 app.post('/api/stt', async (req, res) => {
   try {
-    const { audioBase64, mimeType } = req.body || {};
-    const result = await sttService.transcribeAudio(audioBase64, mimeType);
+    const { audioBase64, pcmBase64, mimeType } = req.body || {};
+    const result = pcmBase64
+      ? await sttService.transcribePcm16k(Buffer.from(pcmBase64, 'base64'))
+      : await sttService.transcribeAudio(audioBase64, mimeType);
     res.json(result);
   } catch (err) {
     res.status(500).json({ error: err.message });

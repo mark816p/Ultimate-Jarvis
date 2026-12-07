@@ -4,7 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { getSettings } from './config.js';
+import { ROOT_DIR, getSettings } from './config.js';
 import { broadcastEvent } from './events.js';
 import * as sttService from './sttService.js';
 import * as localSttService from './localSttService.js';
@@ -13,12 +13,15 @@ import * as llmService from './llmService.js';
 import * as obsidianMemory from './obsidianMemory.js';
 import * as voiceReflexes from './voiceReflexes.js';
 import * as conversationStore from './conversationStore.js';
+import { createSentenceChunker } from './speechChunker.js';
 
 const execFileAsync = promisify(execFile);
 
 const SAMPLE_RATE = 16000;
 const FRAME_SAMPLES = 320; // 20ms @ 16kHz
 const FRAME_BYTES = FRAME_SAMPLES * 2; // 640 bytes (s16le mono)
+const VENV_PYTHON = path.join(ROOT_DIR, '.venv', 'Scripts', 'python.exe');
+const FRONTEND_WORKER_SCRIPT = path.join(ROOT_DIR, 'server', 'voiceFrontendWorker.py');
 const PRE_ROLL_FRAMES = 20; // 400ms
 const SILENCE_HANGOVER_MS = 380;
 const MAX_SEGMENT_MS = 5000;
@@ -40,6 +43,17 @@ const state = {
 
 let ffmpegProc = null;
 let ffplayProc = null;
+let frontendProc = null;
+let frontendRestartTimer = null;
+let frontendStdoutCarry = '';
+let frontendFallbackPermanent = false;
+const frontendFailures = [];
+const frontendState = {
+  alive: false,
+  wakeModel: false,
+  vad: 'rms',
+};
+let lastEarconAt = 0;
 let restartTimer = null;
 let intentionalStop = false;
 let isSpeaking = false;
@@ -124,6 +138,11 @@ export function getStatus() {
     followUpUntil: state.followUpUntil || null,
     lastWakeAt: state.lastWakeAt,
     stt: localSttService.getStatus(),
+    frontend: {
+      alive: frontendState.alive,
+      wakeModel: frontendState.wakeModel,
+      vad: frontendState.vad,
+    },
     rollingTranscript: getRollingTranscript(),
   };
 }
@@ -207,6 +226,9 @@ function ensureEarconFile() {
  * Play a subtle 85ms two-note sci-fi chime (880Hz -> 1320Hz) for instant wake feedback.
  */
 function playWakeEarcon() {
+  const now = Date.now();
+  if (now - lastEarconAt < 3000) return;
+  lastEarconAt = now;
   try {
     const earconPath = ensureEarconFile();
     spawn('ffplay', ['-nodisp', '-autoexit', '-loglevel', 'quiet', earconPath], {
@@ -413,6 +435,147 @@ export async function speakTextHeadless(rawText, options = {}) {
   });
 }
 
+/**
+ * Stream multiple prefetched TTS sentences sequentially into a single ffplay stdin pipe.
+ */
+export function createHeadlessSpeechStream(options = {}) {
+  const synthQueue = [];
+  let started = false;
+  let ended = false;
+  let aborted = false;
+  let writing = false;
+  let child = null;
+  let finishFn = null;
+  let donePromise = Promise.resolve();
+  let resolveFinishWait = null;
+
+  const ensureStarted = () => {
+    if (started) return;
+    started = true;
+    stopSpeaking();
+
+    const settings = getSettings();
+    isSpeaking = true;
+    resetVadSegment();
+    state.status = 'speaking';
+    emitStatus();
+
+    donePromise = new Promise((resolve) => {
+      resolveFinishWait = resolve;
+      const proc = spawn('ffplay', ['-nodisp', '-autoexit', '-loglevel', 'quiet', '-i', 'pipe:0'], {
+        windowsHide: true,
+        stdio: ['pipe', 'ignore', 'ignore'],
+      });
+      child = proc;
+      ffplayProc = proc;
+
+      let finished = false;
+      finishFn = () => {
+        if (finished) return;
+        finished = true;
+        aborted = true;
+        if (ffplayProc === proc) ffplayProc = null;
+        isSpeaking = false;
+        echoCooldownUntil = Date.now() + 600;
+        const followSec = Math.max(0, Number(settings.wakeFollowUpSeconds ?? 15));
+        state.followUpUntil = followSec > 0 ? Date.now() + followSec * 1000 : 0;
+        state.status = state.enabled ? 'listening' : 'stopped';
+        emitStatus();
+        resolve();
+      };
+
+      proc.stdin?.on('error', () => {});
+      proc.on('error', (err) => {
+        console.warn('[WakeWord] ffplay stream pipe error:', err.message);
+        finishFn();
+      });
+      proc.on('close', finishFn);
+    });
+  };
+
+  const pump = async () => {
+    if (writing || !started) return;
+    writing = true;
+    try {
+      while (synthQueue.length > 0 && !aborted) {
+        const synthPromise = synthQueue.shift();
+        const result = await synthPromise;
+        if (!result || result.error || aborted || !child?.stdin?.writable) {
+          if (result?.error) {
+            console.warn('[WakeWord] Sentence TTS synth error:', result.error.message);
+          }
+          continue;
+        }
+        try {
+          if (result.cachedBuffer) {
+            child.stdin.write(result.cachedBuffer);
+          } else if (result.webStream) {
+            const chunks = [];
+            for await (const chunk of result.webStream) {
+              const buf = Buffer.from(chunk);
+              if (result.cacheKey) chunks.push(buf);
+              if (aborted || !child?.stdin?.writable) break;
+              child.stdin.write(buf);
+            }
+            if (result.cacheKey && chunks.length > 0) {
+              ttsService.storeTtsCache(result.cacheKey, Buffer.concat(chunks));
+            }
+          }
+        } catch (writeErr) {
+          console.warn('[WakeWord] Stream TTS write error:', writeErr.message);
+        }
+      }
+      if (ended && child?.stdin?.writable) {
+        try {
+          child.stdin.end();
+        } catch {}
+      }
+    } finally {
+      writing = false;
+      if ((synthQueue.length > 0 && !aborted) || (ended && synthQueue.length === 0 && child?.stdin?.writable)) {
+        // Re-check if more items arrived or end() was called mid-loop
+        if (synthQueue.length > 0 && !aborted) {
+          pump();
+        } else if (ended && child?.stdin?.writable) {
+          try {
+            child.stdin.end();
+          } catch {}
+        }
+      }
+    }
+  };
+
+  return {
+    push(text) {
+      const clean = String(text || '').trim();
+      if (!clean || ended || aborted) return;
+      ensureStarted();
+      const synthPromise = ttsService
+        .synthesizeSpeechStream(clean, options)
+        .catch((error) => ({ error }));
+      synthQueue.push(synthPromise);
+      pump();
+    },
+    end() {
+      ended = true;
+      if (!started) {
+        if (resolveFinishWait) resolveFinishWait();
+        return;
+      }
+      if (!writing && synthQueue.length === 0 && child?.stdin?.writable) {
+        try {
+          child.stdin.end();
+        } catch {}
+      } else {
+        pump();
+      }
+    },
+    get done() {
+      return donePromise;
+    },
+  };
+}
+
 export function stopSpeaking() {
   if (ffplayProc) {
     try {
@@ -571,10 +734,21 @@ export async function handleTranscriptSegment(rawText, { speak = true } = {}) {
       );
     }
 
-    const result = await llmService.chat({
+    const speakingEnabled = speak && settings.wakeHeadlessSpeak !== false;
+    const speechStream = speakingEnabled ? createHeadlessSpeechStream() : null;
+    let emittedChunks = 0;
+    const chunker = speechStream
+      ? createSentenceChunker((chunk) => {
+          emittedChunks += 1;
+          speechStream.push(chunk);
+        })
+      : null;
+
+    const result = await llmService.chatStream({
       messages: [...history, { role: 'user', content: clean }],
       source: 'wake_voice',
       extraSystemContext: contextSections.join('\n\n'),
+      onDelta: chunker ? (delta) => chunker.push(delta) : null,
     });
 
     addRollingEntry({ text: result.reply, role: 'jarvis', triggered: true });
@@ -586,9 +760,14 @@ export async function handleTranscriptSegment(rawText, { speak = true } = {}) {
     const followSec = Math.max(0, Number(settings.wakeFollowUpSeconds ?? 15));
     state.followUpUntil = followSec > 0 ? Date.now() + followSec * 1000 : 0;
 
-    if (speak && settings.wakeHeadlessSpeak !== false) {
+    if (speechStream && chunker) {
       try {
-        await speakTextHeadless(result.reply);
+        chunker.flush();
+        if (emittedChunks === 0 && result.reply) {
+          speechStream.push(result.reply);
+        }
+        speechStream.end();
+        await speechStream.done;
       } catch (ttsErr) {
         console.warn('[WakeWord] Headless TTS failed:', ttsErr.message);
       }
@@ -613,7 +792,130 @@ export async function simulateUtterance(text, { speak = false } = {}) {
   return await handleTranscriptSegment(text, { speak });
 }
 
-function processPcmChunk(chunk) {
+function stopFrontendWorker() {
+  if (frontendRestartTimer) {
+    clearTimeout(frontendRestartTimer);
+    frontendRestartTimer = null;
+  }
+  if (frontendProc) {
+    const proc = frontendProc;
+    frontendProc = null;
+    try {
+      proc.stdin?.end();
+    } catch {}
+    try {
+      proc.kill('SIGTERM');
+    } catch {}
+  }
+  frontendState.alive = false;
+  frontendStdoutCarry = '';
+}
+
+function handleFrontendLine(line) {
+  const clean = String(line || '').trim();
+  if (!clean) return;
+  let msg;
+  try {
+    msg = JSON.parse(clean);
+  } catch {
+    return;
+  }
+
+  if (msg.type === 'ready') {
+    frontendState.alive = true;
+    frontendState.wakeModel = Boolean(msg.wake);
+    frontendState.vad = msg.vad || 'webrtcvad';
+    emitStatus();
+    console.log(
+      `[WakeWord] Voice frontend ready (vad=${frontendState.vad}, wakeModel=${frontendState.wakeModel})`
+    );
+  } else if (msg.type === 'wake') {
+    if (!isSpeaking) {
+      playWakeEarcon();
+      state.followUpUntil = Date.now() + 8000;
+      state.lastWakeAt = new Date().toISOString();
+      emitStatus();
+    }
+  } else if (msg.type === 'segment' && msg.pcm_b64) {
+    enqueuePcmSegment(Buffer.from(msg.pcm_b64, 'base64'));
+  }
+}
+
+function spawnFrontendWorker() {
+  if (frontendFallbackPermanent || frontendProc) return;
+  if (!fs.existsSync(VENV_PYTHON) || !fs.existsSync(FRONTEND_WORKER_SCRIPT)) {
+    frontendState.vad = 'rms';
+    return;
+  }
+
+  frontendStdoutCarry = '';
+  const proc = spawn(VENV_PYTHON, [FRONTEND_WORKER_SCRIPT], {
+    windowsHide: true,
+    env: { ...process.env, PYTHONUNBUFFERED: '1' },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  frontendProc = proc;
+  frontendState.alive = true;
+  frontendState.vad = 'webrtcvad';
+
+  proc.stdin.on('error', () => {});
+
+  proc.stdout.on('data', (chunk) => {
+    frontendStdoutCarry += chunk.toString('utf8');
+    const lines = frontendStdoutCarry.split(/\r?\n/);
+    frontendStdoutCarry = lines.pop() || '';
+    for (const line of lines) {
+      handleFrontendLine(line);
+    }
+  });
+
+  proc.stderr.on('data', (chunk) => {
+    const txt = chunk.toString('utf8').trim();
+    if (txt) console.warn(`[VoiceFrontend stderr] ${txt}`);
+  });
+
+  proc.on('close', (code) => {
+    if (frontendProc === proc) {
+      frontendProc = null;
+    }
+    frontendState.alive = false;
+    frontendState.wakeModel = false;
+
+    if (intentionalStop || !state.enabled) {
+      emitStatus();
+      return;
+    }
+
+    const now = Date.now();
+    frontendFailures.push(now);
+    while (frontendFailures.length > 0 && now - frontendFailures[0] > 60000) {
+      frontendFailures.shift();
+    }
+
+    if (frontendFailures.length >= 3) {
+      frontendFallbackPermanent = true;
+      frontendState.vad = 'rms';
+      emitStatus();
+      console.warn(
+        `[WakeWord] Voice frontend exited ${frontendFailures.length} times in 60s (last code ${code}); falling back permanently to RMS VAD.`
+      );
+      return;
+    }
+
+    frontendState.vad = 'rms';
+    emitStatus();
+    if (!frontendRestartTimer) {
+      frontendRestartTimer = setTimeout(() => {
+        frontendRestartTimer = null;
+        if (state.enabled && !intentionalStop && !frontendFallbackPermanent) {
+          spawnFrontendWorker();
+        }
+      }, 1000);
+    }
+  });
+}
+
+function legacyProcessPcmChunk(chunk) {
   const settings = getSettings();
   const threshold = Number(settings.wakeSensitivity || 450);
 
@@ -663,6 +965,17 @@ function processPcmChunk(chunk) {
       }
     }
   }
+}
+
+function processPcmChunk(chunk) {
+  if (!frontendFallbackPermanent && frontendProc?.stdin?.writable) {
+    const muted = isSpeaking || Date.now() < echoCooldownUntil;
+    try {
+      frontendProc.stdin.write(muted ? Buffer.alloc(chunk.length) : chunk);
+      return;
+    } catch {}
+  }
+  legacyProcessPcmChunk(chunk);
 }
 
 function spawnCaptureProcess(deviceName) {
@@ -755,6 +1068,7 @@ export async function start() {
   }
   intentionalStop = false;
   state.enabled = true;
+  spawnFrontendWorker();
 
   if (process.platform !== 'win32') {
     state.status = 'error';
@@ -793,6 +1107,7 @@ export function stop() {
     } catch {}
     ffmpegProc = null;
   }
+  stopFrontendWorker();
   stopSpeaking();
   resetVadSegment();
   state.status = 'stopped';

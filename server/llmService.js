@@ -274,10 +274,18 @@ const HEAVY_KEYWORDS =
 /**
  * Decide whether a query is a small task (Gemini API) or heavy task (OpenCode).
  */
-export function routeModel(userMessage, settings) {
+export function routeModel(userMessage, settings, source = 'chat') {
   const mode = settings.provider || 'auto';
+  const text = (userMessage || '').trim();
+  const isHeavy = text.length > 180 || HEAVY_KEYWORDS.test(text) || text.includes('\n');
+  const isVoice = source === 'voice' || source === 'wake_voice';
+
+  if (isVoice && mode !== 'opencode' && settings.voiceModel && !isHeavy) {
+    return { provider: 'gemini', model: settings.voiceModel };
+  }
+
   if (mode === 'gemini') {
-    return { provider: 'gemini', model: settings.geminiModel || 'gemini-flash-latest' };
+    return { provider: 'gemini', model: settings.geminiModel || 'gemini-3.5-flash' };
   }
   if (mode === 'opencode') {
     return {
@@ -287,8 +295,6 @@ export function routeModel(userMessage, settings) {
   }
 
   // Auto mode: heavy/complex -> OpenCode ONLY when verified ready; otherwise route directly to Gemini
-  const text = (userMessage || '').trim();
-  const isHeavy = text.length > 180 || HEAVY_KEYWORDS.test(text) || text.includes('\n');
   const opencodeReady =
     opencodeProbeState.status === 'ready' && (opencodeModelsCache.data?.length || 0) > 0;
   if (isHeavy && opencodeReady) {
@@ -297,7 +303,7 @@ export function routeModel(userMessage, settings) {
       model: settings.opencodeModel || 'mimo-v2.6-flash-free',
     };
   }
-  return { provider: 'gemini', model: settings.geminiModel || 'gemini-flash-latest' };
+  return { provider: 'gemini', model: settings.geminiModel || 'gemini-3.5-flash' };
 }
 
 function buildSystemInstruction(memoryContext, skillsInfo, { source = 'chat', extraSystemContext = '' } = {}) {
@@ -964,7 +970,7 @@ export async function chat({
   const settings = getSettings();
   const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
 
-  let chosen = routeModel(lastUserMsg, settings);
+  let chosen = routeModel(lastUserMsg, settings, source);
   if (overrideProvider && ['gemini', 'opencode'].includes(overrideProvider)) {
     chosen = {
       provider: overrideProvider,
@@ -979,10 +985,17 @@ export async function chat({
   const memoryContext = obsidianMemory.buildContext(lastUserMsg);
   const skillsInfo =
     source === 'scheduler' ? { active: [], catalog: [] } : skillsManager.resolveActiveSkills(lastUserMsg);
-  const baseTools =
+  const rawTools =
     source === 'scheduler' || source === 'parallel_task'
       ? []
       : [...nativeTools.getNativeTools(dispatchParallelAiTask), ...mcpManager.getAllActiveTools()];
+  const isVoiceFast =
+    (source === 'voice' || source === 'wake_voice') &&
+    settings.voiceModel &&
+    chosen.model === settings.voiceModel;
+  const baseTools = isVoiceFast
+    ? rawTools.filter((t) => !String(t.fnName || '').startsWith('jarvis__code_'))
+    : rawTools;
   const mcpTools = Array.isArray(extraTools) ? extraTools : baseTools;
   const systemInstruction = customSystemInstruction
     ? `${customSystemInstruction}${memoryContext ? `\n\n# Persistent Obsidian Memory Context\n${memoryContext}` : ''}${extraSystemContext ? `\n\n${extraSystemContext}` : ''}`
@@ -1097,7 +1110,7 @@ export async function chatStream({
   const settings = getSettings();
   const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
 
-  let chosen = routeModel(lastUserMsg, settings);
+  let chosen = routeModel(lastUserMsg, settings, source);
   if (overrideProvider && ['gemini', 'opencode'].includes(overrideProvider)) {
     chosen = {
       provider: overrideProvider,
@@ -1112,10 +1125,17 @@ export async function chatStream({
   const memoryContext = obsidianMemory.buildContext(lastUserMsg);
   const skillsInfo =
     source === 'scheduler' ? { active: [], catalog: [] } : skillsManager.resolveActiveSkills(lastUserMsg);
-  const baseTools =
+  const rawTools =
     source === 'scheduler' || source === 'parallel_task'
       ? []
       : [...nativeTools.getNativeTools(dispatchParallelAiTask), ...mcpManager.getAllActiveTools()];
+  const isVoiceFast =
+    (source === 'voice' || source === 'wake_voice') &&
+    settings.voiceModel &&
+    chosen.model === settings.voiceModel;
+  const baseTools = isVoiceFast
+    ? rawTools.filter((t) => !String(t.fnName || '').startsWith('jarvis__code_'))
+    : rawTools;
   const mcpTools = Array.isArray(extraTools) ? extraTools : baseTools;
   const systemInstruction = customSystemInstruction
     ? `${customSystemInstruction}${memoryContext ? `\n\n# Persistent Obsidian Memory Context\n${memoryContext}` : ''}${extraSystemContext ? `\n\n${extraSystemContext}` : ''}`

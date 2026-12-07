@@ -1,4 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
+import { createSentenceChunker } from '../lib/speechChunker.js';
+import { createSileroVad } from '../lib/sileroVad.js';
+import { createSpeechQueue } from '../lib/speechQueue.js';
 
 const BAR_COUNT = 35;
 const VAD_SPEECH_THRESHOLD = 0.028;
@@ -19,6 +22,22 @@ function blobToBase64(blob) {
   });
 }
 
+function float32ToPcm16Base64(float32) {
+  const len = float32.length;
+  const bytes = new Uint8Array(len * 2);
+  const view = new DataView(bytes.buffer);
+  for (let i = 0; i < len; i++) {
+    const clamped = Math.max(-1, Math.min(1, float32[i]));
+    view.setInt16(i * 2, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
+  }
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
 function normalizeJarvisClientTranscript(text) {
   return String(text || '')
     .trim()
@@ -32,9 +51,9 @@ function normalizeJarvisClientTranscript(text) {
 /**
  * Instant Hybrid Voice Engine:
  * - Keeps a warm microphone MediaStream (auto-released after 90s idle) for <20ms mic start
- * - Runs browser Web Speech Recognition in parallel with MediaRecorder + 650ms fast VAD
- * - Falls back seamlessly to backend Gemini STT (/api/stt) if Web Speech errors or is unsupported
- * - Plays low-latency ElevenLabs Flash v2.5 TTS (/api/tts)
+ * - Uses Silero VAD v5 AudioWorklet (with seamless energy-VAD MediaRecorder fallback)
+ * - Runs browser Web Speech Recognition in parallel with raw 16kHz PCM /api/stt fallback
+ * - Streams /api/chat/stream tokens directly into a sentence-level ElevenLabs prefetch queue
  */
 export function useVoiceEngine({ voiceId, voicePreset, voiceSpeed, onNewExchange }) {
   const [voiceState, setVoiceState] = useState('idle'); // 'idle' | 'listening' | 'transcribing' | 'processing' | 'speaking'
@@ -57,6 +76,10 @@ export function useVoiceEngine({ voiceId, voicePreset, voiceSpeed, onNewExchange
   const handledByWebSpeechRef = useRef(false);
   const latestInterimRef = useRef('');
   const audioElRef = useRef(null);
+  const speechQueueRef = useRef(null);
+  const sileroVadRef = useRef(null);
+  const sileroInitTriedRef = useRef(false);
+  const vadCallbacksRef = useRef({ onSpeechStart: null, onSpeechEnd: null });
   const voiceStateRef = useRef('idle');
 
   useEffect(() => {
@@ -67,6 +90,13 @@ export function useVoiceEngine({ voiceId, voicePreset, voiceSpeed, onNewExchange
     if (warmStreamTimerRef.current) {
       clearTimeout(warmStreamTimerRef.current);
       warmStreamTimerRef.current = null;
+    }
+    if (sileroVadRef.current) {
+      try {
+        sileroVadRef.current.destroy();
+      } catch {}
+      sileroVadRef.current = null;
+      sileroInitTriedRef.current = false;
     }
     if (streamSourceRef.current) {
       try {
@@ -167,10 +197,30 @@ export function useVoiceEngine({ voiceId, voicePreset, voiceSpeed, onNewExchange
     rafRef.current = requestAnimationFrame(tick);
   }, []);
 
+  const attachAudioAnalyser = useCallback(
+    (audio) => {
+      try {
+        const ctx = ensureAudioContext();
+        const source = ctx.createMediaElementSource(audio);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 128;
+        source.connect(analyser);
+        analyser.connect(ctx.destination);
+        analyserRef.current = analyser;
+        startVisualizerLoop(analyser, null);
+      } catch {}
+    },
+    [ensureAudioContext, startVisualizerLoop]
+  );
+
   const speakText = useCallback(
     async (text, overrides = {}) => {
       if (!text || !text.trim()) return;
       try {
+        if (speechQueueRef.current) {
+          speechQueueRef.current.stop();
+          speechQueueRef.current = null;
+        }
         if (audioElRef.current) {
           audioElRef.current.pause();
           audioElRef.current = null;
@@ -189,17 +239,7 @@ export function useVoiceEngine({ voiceId, voicePreset, voiceSpeed, onNewExchange
           const audio = new Audio(srcUrl);
           audio.preload = 'auto';
           audioElRef.current = audio;
-
-          try {
-            const ctx = ensureAudioContext();
-            const source = ctx.createMediaElementSource(audio);
-            const analyser = ctx.createAnalyser();
-            analyser.fftSize = 128;
-            source.connect(analyser);
-            analyser.connect(ctx.destination);
-            analyserRef.current = analyser;
-            startVisualizerLoop(analyser, null);
-          } catch {}
+          attachAudioAnalyser(audio);
 
           try {
             await new Promise((resolve, reject) => {
@@ -251,10 +291,14 @@ export function useVoiceEngine({ voiceId, voicePreset, voiceSpeed, onNewExchange
         setVoiceState('idle');
       }
     },
-    [voiceId, voicePreset, voiceSpeed, ensureAudioContext, startVisualizerLoop, stopAnalyser]
+    [voiceId, voicePreset, voiceSpeed, attachAudioAnalyser, stopAnalyser]
   );
 
   const stopSpeaking = useCallback(() => {
+    if (speechQueueRef.current) {
+      speechQueueRef.current.stop();
+      speechQueueRef.current = null;
+    }
     if (audioElRef.current) {
       audioElRef.current.pause();
       audioElRef.current = null;
@@ -271,30 +315,146 @@ export function useVoiceEngine({ voiceId, voicePreset, voiceSpeed, onNewExchange
         return;
       }
 
+      if (speechQueueRef.current) {
+        speechQueueRef.current.stop();
+        speechQueueRef.current = null;
+      }
+
       setVoiceState('processing');
       setVoiceError(null);
+
+      const queue = createSpeechQueue({
+        voiceId,
+        voicePreset,
+        voiceSpeed,
+        attachAnalyser: attachAudioAnalyser,
+        onFirstPlay: () => setVoiceState('speaking'),
+      });
+      speechQueueRef.current = queue;
+
+      let emittedChunks = 0;
+      const chunker = createSentenceChunker((chunk) => {
+        emittedChunks += 1;
+        setVoiceState('speaking');
+        queue.push(chunk);
+      });
+
       try {
-        const res = await fetch('/api/chat', {
+        const res = await fetch('/api/chat/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ message: clean, source: 'voice' }),
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
 
-        setReplyText(data.reply);
-        if (onNewExchange) onNewExchange(clean, data);
-        await speakText(data.reply);
+        if (!res.ok || !res.body) {
+          const errData = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+          throw new Error(errData.error || `HTTP ${res.status}`);
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let sseBuffer = '';
+        let accumulated = '';
+        let doneData = null;
+
+        const handleSseBlock = (block) => {
+          const lines = block.split(/\r?\n/);
+          let eventName = 'message';
+          const dataLines = [];
+          for (const line of lines) {
+            if (line.startsWith('event:')) {
+              eventName = line.slice(6).trim();
+            } else if (line.startsWith('data:')) {
+              dataLines.push(line.slice(5).trim());
+            }
+          }
+          if (dataLines.length === 0) return;
+          let payload;
+          try {
+            payload = JSON.parse(dataLines.join('\n'));
+          } catch {
+            return;
+          }
+
+          if (eventName === 'delta') {
+            const deltaText = payload?.text || '';
+            if (deltaText) {
+              accumulated += deltaText;
+              setReplyText(accumulated);
+              chunker.push(deltaText);
+            }
+          } else if (eventName === 'tool_call') {
+            // Tool execution indicators ignored in voice TTS stream
+          } else if (eventName === 'done') {
+            doneData = payload;
+            if (payload?.reply) {
+              setReplyText(payload.reply);
+            }
+            chunker.flush();
+            if (onNewExchange && payload) {
+              onNewExchange(clean, payload);
+            }
+          } else if (eventName === 'error') {
+            throw new Error(payload?.error || 'Voice stream failed');
+          }
+        };
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          sseBuffer += decoder.decode(value, { stream: true });
+          const blocks = sseBuffer.split(/\r?\n\r?\n/);
+          sseBuffer = blocks.pop() || '';
+          for (const block of blocks) {
+            if (block.trim()) handleSseBlock(block);
+          }
+        }
+        if (sseBuffer.trim()) {
+          handleSseBlock(sseBuffer);
+        }
+
+        if (!doneData) {
+          chunker.flush();
+        }
+
+        await queue.end();
+
+        if (emittedChunks === 0) {
+          const fallbackReply = doneData?.reply || accumulated;
+          if (fallbackReply && fallbackReply.trim()) {
+            await speakText(fallbackReply);
+            return;
+          }
+        }
+
+        stopAnalyser();
+        setVoiceState('idle');
       } catch (err) {
+        queue.stop();
+        stopAnalyser();
         setVoiceError(err.message);
         setVoiceState('idle');
+      } finally {
+        if (speechQueueRef.current === queue) {
+          speechQueueRef.current = null;
+        }
       }
     },
-    [onNewExchange, speakText]
+    [voiceId, voicePreset, voiceSpeed, attachAudioAnalyser, onNewExchange, speakText, stopAnalyser]
   );
 
   const finishRecording = useCallback(() => {
     stopRecognition();
+    if (maxTimerRef.current) {
+      clearTimeout(maxTimerRef.current);
+      maxTimerRef.current = null;
+    }
+    if (sileroVadRef.current) {
+      try {
+        sileroVadRef.current.pause();
+      } catch {}
+    }
+
     if (
       !handledByWebSpeechRef.current &&
       latestInterimRef.current &&
@@ -308,6 +468,8 @@ export function useVoiceEngine({ voiceId, voicePreset, voiceSpeed, onNewExchange
           mediaRecorderRef.current.stop();
         } catch {}
       }
+      stopAnalyser();
+      scheduleWarmRelease();
       sendVoiceQuery(instantText);
       return;
     }
@@ -316,8 +478,12 @@ export function useVoiceEngine({ voiceId, voicePreset, voiceSpeed, onNewExchange
       try {
         mediaRecorderRef.current.stop();
       } catch {}
+    } else if (sileroVadRef.current && !handledByWebSpeechRef.current) {
+      stopAnalyser();
+      scheduleWarmRelease();
+      setVoiceState('idle');
     }
-  }, [sendVoiceQuery, stopRecognition]);
+  }, [scheduleWarmRelease, sendVoiceQuery, stopAnalyser, stopRecognition]);
 
   const getOrCreateMicStream = useCallback(async () => {
     const existing = warmStreamRef.current;
@@ -371,6 +537,77 @@ export function useVoiceEngine({ voiceId, voicePreset, voiceSpeed, onNewExchange
     setReplyText('');
     setVoiceState('listening');
 
+    const ctx = ensureAudioContext();
+    if (!sileroVadRef.current && !sileroInitTriedRef.current) {
+      sileroInitTriedRef.current = true;
+      sileroVadRef.current = await createSileroVad({
+        stream,
+        audioContext: ctx,
+        onSpeechStart: () => vadCallbacksRef.current.onSpeechStart?.(),
+        onSpeechEnd: (audio) => vadCallbacksRef.current.onSpeechEnd?.(audio),
+      });
+    }
+
+    const vad = sileroVadRef.current;
+
+    if (vad) {
+      vadCallbacksRef.current.onSpeechStart = () => {};
+      vadCallbacksRef.current.onSpeechEnd = async (float32Audio16k) => {
+        if (maxTimerRef.current) {
+          clearTimeout(maxTimerRef.current);
+          maxTimerRef.current = null;
+        }
+        try {
+          await vad.pause();
+        } catch {}
+        stopRecognition();
+        stopAnalyser();
+        scheduleWarmRelease();
+
+        if (handledByWebSpeechRef.current) {
+          return;
+        }
+
+        if (latestInterimRef.current && latestInterimRef.current.trim().length > 1) {
+          handledByWebSpeechRef.current = true;
+          const instantText = normalizeJarvisClientTranscript(latestInterimRef.current);
+          setTranscript(instantText);
+          await sendVoiceQuery(instantText);
+          return;
+        }
+
+        if (!float32Audio16k || float32Audio16k.length < 800) {
+          setVoiceError('No speech detected — click mic to try again.');
+          setVoiceState('idle');
+          return;
+        }
+
+        setVoiceState('transcribing');
+        try {
+          const pcmBase64 = float32ToPcm16Base64(float32Audio16k);
+          const sttRes = await fetch('/api/stt', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pcmBase64 }),
+          });
+          const sttData = await sttRes.json();
+          if (!sttRes.ok) throw new Error(sttData.error || `STT HTTP ${sttRes.status}`);
+
+          const text = normalizeJarvisClientTranscript(sttData.transcript || '');
+          if (!text) {
+            setVoiceError('No speech detected — click mic to try again.');
+            setVoiceState('idle');
+            return;
+          }
+          setTranscript(text);
+          await sendVoiceQuery(text);
+        } catch (err) {
+          setVoiceError(`Transcription error: ${err.message}`);
+          setVoiceState('idle');
+        }
+      };
+    }
+
     // Parallel live Web Speech Recognition for sub-100ms transcript streaming
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (SpeechRec) {
@@ -394,22 +631,56 @@ export function useVoiceEngine({ voiceId, voicePreset, voiceSpeed, onNewExchange
           }
           if (finalStr.trim() && !handledByWebSpeechRef.current) {
             handledByWebSpeechRef.current = true;
+            if (maxTimerRef.current) {
+              clearTimeout(maxTimerRef.current);
+              maxTimerRef.current = null;
+            }
             stopRecognition();
+            if (sileroVadRef.current) {
+              try {
+                sileroVadRef.current.pause();
+              } catch {}
+            }
             if (mediaRecorderRef.current?.state === 'recording') {
               try {
                 mediaRecorderRef.current.stop();
               } catch {}
+            } else {
+              stopAnalyser();
+              scheduleWarmRelease();
             }
             sendVoiceQuery(combined);
           }
         };
         rec.onerror = () => {
-          // Silently fall back to MediaRecorder -> /api/stt
+          // Silently fall back to Silero VAD / MediaRecorder -> /api/stt
           stopRecognition();
         };
         recognitionRef.current = rec;
         rec.start();
       } catch {}
+    }
+
+    try {
+      if (!streamSourceRef.current) {
+        streamSourceRef.current = ctx.createMediaStreamSource(stream);
+      }
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 128;
+      streamSourceRef.current.connect(analyser);
+      analyserRef.current = analyser;
+      startVisualizerLoop(analyser, vad ? null : { onSilenceStop: finishRecording });
+    } catch {}
+
+    maxTimerRef.current = setTimeout(finishRecording, MAX_RECORD_MS);
+
+    if (vad) {
+      try {
+        await vad.start();
+        return;
+      } catch (vadErr) {
+        console.warn('[SileroVAD] start() failed, using MediaRecorder fallback:', vadErr);
+      }
     }
 
     const preferredTypes = [
@@ -477,19 +748,6 @@ export function useVoiceEngine({ voiceId, voicePreset, voiceSpeed, onNewExchange
       }
     };
 
-    try {
-      const ctx = ensureAudioContext();
-      if (!streamSourceRef.current) {
-        streamSourceRef.current = ctx.createMediaStreamSource(stream);
-      }
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 128;
-      streamSourceRef.current.connect(analyser);
-      analyserRef.current = analyser;
-      startVisualizerLoop(analyser, { onSilenceStop: finishRecording });
-    } catch {}
-
-    maxTimerRef.current = setTimeout(finishRecording, MAX_RECORD_MS);
     recorder.start(150);
   }, [
     ensureAudioContext,
@@ -506,6 +764,10 @@ export function useVoiceEngine({ voiceId, voicePreset, voiceSpeed, onNewExchange
   useEffect(() => {
     return () => {
       stopRecognition();
+      if (speechQueueRef.current) {
+        speechQueueRef.current.stop();
+        speechQueueRef.current = null;
+      }
       if (mediaRecorderRef.current?.state === 'recording') {
         try {
           mediaRecorderRef.current.stop();

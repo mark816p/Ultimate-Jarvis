@@ -1,15 +1,17 @@
 {
   "name": "jarvis-assistant",
-  "version": "2.6.0",
-  "description": "J.A.R.V.I.S. AI Assistant with OpenBot Employee Agents & Channels Primary Workspace, Claude Code-Grade Agentic Coding Engine, Secondary HUD Voice Orb, Local faster-whisper + webrtcvad STT, Streaming LLM & TTS, and Obsidian Memory",
+  "version": "2.7.0",
+  "description": "J.A.R.V.I.S. AI Assistant with instant openWakeWord + webrtcvad voice detection, browser Silero VAD, streaming sentence-level TTS, fast flash-lite voice routing, OpenBot Employee Agents workspace, Claude Code-grade coding engine, and Obsidian Memory",
   "type": "module",
   "scripts": {
+    "prebuild": "node scripts/copy-vad-assets.mjs",
     "dev:client": "vite --config client/vite.config.js",
     "build": "vite build --config client/vite.config.js",
     "start": "node server/index.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@ricky0123/vad-web": "^0.0.31",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",

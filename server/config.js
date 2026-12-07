@@ -84,6 +84,7 @@ const DEFAULT_SETTINGS = {
   provider: 'auto', // 'opencode' | 'gemini' | 'auto'
   opencodeModel: 'mimo-v2.6-flash-free',
   geminiModel: 'gemini-3.5-flash',
+  voiceModel: 'gemini-flash-lite-latest',
   voiceId: ENV.ELEVENLABS_VOICE_ID,
   voiceAutoSpeak: true,
   voiceSpeed: 1.06,
@@ -108,7 +109,7 @@ function normalizeSettings(obj) {
     next.geminiModel = 'gemini-3.5-flash';
   }
   for (const key of Object.keys(next)) {
-    if (key.endsWith('Model') && key !== 'opencodeModel' && key !== 'geminiModel') {
+    if (key.endsWith('Model') && key !== 'opencodeModel' && key !== 'geminiModel' && key !== 'voiceModel') {
       delete next[key];
     }
   }
