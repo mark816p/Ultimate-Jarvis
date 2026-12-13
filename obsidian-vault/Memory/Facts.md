@@ -15,3 +15,4 @@ _Automatically curated by J.A.R.V.I.S. from conversations._
 - Coding engine server modules are server/claudeCodeService.js and server/codingEngine.js.
 - Employee system module is server/employeeSystem.js.
 - Saved warm-dark UI design rules to Knowledge Manager under topic Warm-Dark-Tokens.
+- Project Helios is currently designated as a strategic initiative in development.

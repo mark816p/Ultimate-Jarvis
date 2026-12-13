@@ -9,7 +9,8 @@
     "build": "vite build --config client/vite.config.js",
     "start": "node server/index.js",
     "desktop:build": "npm run build && cargo build --release --manifest-path src-tauri/Cargo.toml",
-    "desktop": "node scripts/launch-desktop.mjs"
+    "desktop": "node scripts/launch-desktop.mjs",
+    "desktop:shortcut": "node scripts/install-start-menu.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

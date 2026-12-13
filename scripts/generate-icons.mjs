@@ -171,7 +171,9 @@ function buildIco(entries) {
   return Buffer.concat([header, ...dirEntries, ...entries.map((e) => e.pngBuf)]);
 }
 
+const png16 = renderArcReactorIcon(16);
 const png32 = renderArcReactorIcon(32);
+const png48 = renderArcReactorIcon(48);
 const png128 = renderArcReactorIcon(128);
 const png256 = renderArcReactorIcon(256);
 
@@ -181,13 +183,23 @@ fs.writeFileSync(path.join(ICONS_DIR, '128x128@2x.png'), png256);
 fs.writeFileSync(path.join(ICONS_DIR, 'icon.png'), png256);
 
 const icoBuf = buildIco([
+  { size: 16, pngBuf: png16 },
   { size: 32, pngBuf: png32 },
+  { size: 48, pngBuf: png48 },
   { size: 128, pngBuf: png128 },
   { size: 256, pngBuf: png256 },
 ]);
 fs.writeFileSync(path.join(ICONS_DIR, 'icon.ico'), icoBuf);
 
-console.log('[generate-icons] Wrote 5 Arc Reactor icon files to src-tauri/icons/:', {
+const publicDir = path.join(ROOT, 'client', 'public');
+fs.mkdirSync(publicDir, { recursive: true });
+fs.writeFileSync(path.join(publicDir, 'favicon.png'), png128);
+
+const loadingDir = path.join(ROOT, 'src-tauri', 'loading');
+fs.mkdirSync(loadingDir, { recursive: true });
+fs.writeFileSync(path.join(loadingDir, 'favicon.png'), png128);
+
+console.log('[generate-icons] Wrote multi-res Arc Reactor icons, icon.ico, and favicons:', {
   '32x32.png': png32.length,
   '128x128.png': png128.length,
   '128x128@2x.png': png256.length,
