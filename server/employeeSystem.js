@@ -9,6 +9,7 @@ import * as nativeTools from './nativeTools.js';
 import * as mcpManager from './mcpManager.js';
 import * as skillsManager from './skillsManager.js';
 import * as obsidianMemory from './obsidianMemory.js';
+import * as conversationStore from './conversationStore.js';
 
 const EMPLOYEES_FILE = path.join(DATA_DIR, 'employees.json');
 const MAX_MESSAGES_PER_THREAD = 300;
@@ -290,6 +291,70 @@ function loadStore() {
 
 store = loadStore();
 
+function mapConversationMessagesToManager(convMessages, emp) {
+  return (convMessages || []).slice(-MAX_MESSAGES_PER_THREAD).map((m) => {
+    if (m.role === 'user') {
+      return {
+        id: m.id,
+        role: 'user',
+        content: m.content,
+        source: m.source || 'chat',
+        timestamp: m.timestamp,
+      };
+    }
+    const artifacts = summarizeArtifacts(m.toolCalls || []);
+    return {
+      id: m.id,
+      role: 'assistant',
+      authorAgentId: emp.id,
+      authorName: emp.name,
+      authorShape: emp.avatarShape,
+      authorColor: emp.color,
+      content: m.content,
+      provider: m.provider || null,
+      model: m.model || null,
+      latencyMs: m.latencyMs ?? null,
+      tokens: m.tokens ?? null,
+      toolCalls: m.toolCalls || [],
+      filesWritten: m.filesWritten || artifacts.filesWritten,
+      skillsCreated: m.skillsCreated || artifacts.skillsCreated,
+      handoffs: m.handoffs || artifacts.handoffs,
+      source: m.source || 'chat',
+      timestamp: m.timestamp,
+    };
+  });
+}
+
+function syncManagerFromConversation(conv, { silent = false } = {}) {
+  const emp = store?.employees?.find((e) => e.id === 'manager');
+  if (!emp || !conv) return;
+  emp.messages = mapConversationMessagesToManager(conv.messages, emp);
+  emp.updatedAt = conv.updatedAt || new Date().toISOString();
+  saveStore();
+  if (!silent) {
+    broadcastEvent('team_updated', {
+      action: 'manager_synced',
+      employeeId: 'manager',
+      conversationId: conv.id,
+    });
+  }
+}
+
+{
+  const initialConv = conversationStore.getActiveConversation();
+  if (initialConv?.messages?.length > 0) {
+    syncManagerFromConversation(initialConv, { silent: true });
+  }
+}
+
+conversationStore.onConversationSync((_reason, conv) => {
+  syncManagerFromConversation(conv);
+});
+
+export function setManagerWorking(working) {
+  setEmployeeWorking('manager', Boolean(working));
+}
+
 function setEmployeeWorking(agentId, working) {
   if (working) liveWorkingIds.add(agentId);
   else liveWorkingIds.delete(agentId);
@@ -544,6 +609,9 @@ export function clearThread(targetType, targetId) {
     if (!emp) throw new Error('Employee not found');
     emp.messages = [];
     emp.updatedAt = now;
+    if (emp.id === 'manager') {
+      conversationStore.clearActiveConversation({ skipManagerSync: true });
+    }
   }
   saveStore();
   broadcastEvent('team_updated', { action: 'thread_cleared', targetType, targetId });
@@ -898,6 +966,14 @@ async function runEmployeeSubtask(emp, taskText, { fromEmployee, depth = 1 }) {
     });
     emp.updatedAt = replyNow;
     saveStore();
+    if (emp.id === 'manager') {
+      conversationStore.appendExchange(
+        promptText,
+        { ...res, toolCalls: res.toolCalls || [] },
+        'team:manager',
+        { skipManagerSync: true }
+      );
+    }
     broadcastEvent('team_updated', { action: 'delegation_done', employeeId: emp.id });
     return { ...res, ...artifacts };
   } finally {
@@ -1079,6 +1155,14 @@ export async function streamTeamMessage({
     pushBounded(emp.messages, savedMsg);
     emp.updatedAt = doneIso;
     saveStore();
+    if (emp.id === 'manager') {
+      conversationStore.appendExchange(
+        cleanMsg,
+        { ...res, toolCalls: res.toolCalls || [] },
+        'team:manager',
+        { skipManagerSync: true }
+      );
+    }
     broadcastEvent('team_updated', { action: 'employee_message', employeeId: emp.id });
     return { ...res, ...artifacts, message: savedMsg };
   } finally {

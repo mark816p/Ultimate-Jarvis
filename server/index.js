@@ -196,13 +196,19 @@ app.post('/api/chat', async (req, res) => {
       ? `# Earlier Conversation Summary (Persistent Thread: ${ctx.title})\n${ctx.summary}`
       : '';
 
-    const result = await llmService.chat({
-      messages: msgList,
-      source,
-      overrideProvider,
-      overrideModel,
-      extraSystemContext,
-    });
+    employeeSystem.setManagerWorking(true);
+    let result;
+    try {
+      result = await llmService.chat({
+        messages: msgList,
+        source,
+        overrideProvider,
+        overrideModel,
+        extraSystemContext,
+      });
+    } finally {
+      employeeSystem.setManagerWorking(false);
+    }
 
     appendChatExchange(lastUser?.content || '', result, source);
     conversationStore.maybeUpdateRollingSummary(llmService.runSmallTask).catch(() => {});
@@ -261,15 +267,21 @@ app.post('/api/chat/stream', async (req, res) => {
       ? `# Earlier Conversation Summary (Persistent Thread: ${ctx.title})\n${ctx.summary}`
       : '';
 
-    const result = await llmService.chatStream({
-      messages: msgList,
-      source,
-      overrideProvider,
-      overrideModel,
-      extraSystemContext,
-      onDelta: (chunk) => sendSse('delta', { text: chunk }),
-      onToolCall: (tc) => sendSse('tool_call', tc),
-    });
+    employeeSystem.setManagerWorking(true);
+    let result;
+    try {
+      result = await llmService.chatStream({
+        messages: msgList,
+        source,
+        overrideProvider,
+        overrideModel,
+        extraSystemContext,
+        onDelta: (chunk) => sendSse('delta', { text: chunk }),
+        onToolCall: (tc) => sendSse('tool_call', tc),
+      });
+    } finally {
+      employeeSystem.setManagerWorking(false);
+    }
 
     appendChatExchange(lastUser?.content || '', result, source);
     conversationStore.maybeUpdateRollingSummary(llmService.runSmallTask).catch(() => {});

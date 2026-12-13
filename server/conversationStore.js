@@ -10,6 +10,19 @@ const RECENT_CONTEXT_COUNT = 24;
 
 let store = null;
 let summarizing = false;
+const syncListeners = new Set();
+
+export function onConversationSync(fn) {
+  if (typeof fn === 'function') syncListeners.add(fn);
+}
+
+function notifySyncListeners(reason, conv) {
+  for (const fn of syncListeners) {
+    try {
+      fn(reason, conv);
+    } catch {}
+  }
+}
 
 function makeThread(title = 'Main Conversation', id = null) {
   const now = new Date().toISOString();
@@ -130,6 +143,7 @@ export function createConversation(title) {
   store.activeId = thread.id;
   saveStore();
   mirrorActiveConversationToObsidian(thread);
+  notifySyncListeners('create', thread);
   broadcastEvent('chat_updated', { conversationId: thread.id, count: 0 });
   return thread;
 }
@@ -140,6 +154,7 @@ export function switchConversation(id) {
   store.activeId = found.id;
   saveStore();
   mirrorActiveConversationToObsidian(found);
+  notifySyncListeners('switch', found);
   broadcastEvent('chat_updated', { conversationId: found.id, count: found.messages.length });
   return found;
 }
@@ -158,11 +173,12 @@ export function deleteConversation(id) {
   saveStore();
   const active = getActiveConversation();
   mirrorActiveConversationToObsidian(active);
+  notifySyncListeners('delete', active);
   broadcastEvent('chat_updated', { conversationId: active.id, count: active.messages.length });
   return active;
 }
 
-export function clearActiveConversation() {
+export function clearActiveConversation({ skipManagerSync = false } = {}) {
   const conv = getActiveConversation();
   conv.messages = [];
   conv.summary = '';
@@ -170,12 +186,15 @@ export function clearActiveConversation() {
   conv.updatedAt = new Date().toISOString();
   saveStore();
   mirrorActiveConversationToObsidian(conv);
+  if (!skipManagerSync) {
+    notifySyncListeners('clear', conv);
+  }
   broadcastEvent('ui_action', { action: 'clear_chat' });
   broadcastEvent('chat_updated', { conversationId: conv.id, count: 0 });
   return conv;
 }
 
-export function appendExchange(userText, result, source = 'chat') {
+export function appendExchange(userText, result, source = 'chat', { skipManagerSync = false } = {}) {
   const conv = getActiveConversation();
   const now = Date.now();
   const iso = new Date(now).toISOString();
@@ -218,6 +237,9 @@ export function appendExchange(userText, result, source = 'chat') {
   conv.updatedAt = iso;
   saveStore();
   mirrorActiveConversationToObsidian(conv);
+  if (!skipManagerSync) {
+    notifySyncListeners('append', conv);
+  }
   broadcastEvent('chat_updated', {
     conversationId: conv.id,
     source,
