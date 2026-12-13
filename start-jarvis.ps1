@@ -7,10 +7,12 @@ if (-not (Test-Path (Join-Path $Root "dist\index.html"))) {
     npm run build
 }
 
-Write-Host "[JARVIS] Starting J.A.R.V.I.S. server on http://localhost:3456 ..." -ForegroundColor Cyan
-Start-Job -ScriptBlock {
-    Start-Sleep -Seconds 2
-    Start-Process "http://localhost:3456"
-} | Out-Null
+$DesktopExe = Join-Path $Root "src-tauri\target\release\jarvis.exe"
+if (-not (Test-Path $DesktopExe)) {
+    Write-Host "[JARVIS] Building native desktop shell (Tauri v2 + WebView2)..." -ForegroundColor Cyan
+    cargo build --release --manifest-path src-tauri/Cargo.toml
+}
 
-node server/index.js
+Write-Host "[JARVIS] Launching J.A.R.V.I.S. Desktop App..." -ForegroundColor Cyan
+$env:JARVIS_ROOT = $Root
+Start-Process -FilePath $DesktopExe -WorkingDirectory $Root

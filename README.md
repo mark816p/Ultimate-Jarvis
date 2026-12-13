@@ -23,13 +23,15 @@ cp .env.example .env
 npm install
 npm run build
 
-# 3. Launch J.A.R.V.I.S. (requires ffmpeg/ffplay on PATH for headless wake word)
-npm start
+# 3. Launch J.A.R.V.I.S. as a native desktop app (Tauri v2 + WebView2, no Electron; requires Rust cargo & ffmpeg/ffplay)
+npm run desktop
+# Or build the desktop executable explicitly:
+npm run desktop:build
 # Or use the PowerShell launcher:
 .\start-jarvis.ps1
 ```
 
-Open **http://localhost:3456**.
+Or run the headless backend only with `npm start` and open **http://localhost:3456**.
 
 ## Documentation
 - [Full Technical & User Documentary](DOCUMENTATION.md)
