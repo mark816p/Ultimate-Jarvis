@@ -10,9 +10,131 @@ import * as mcpManager from './mcpManager.js';
 import * as skillsManager from './skillsManager.js';
 import * as obsidianMemory from './obsidianMemory.js';
 import * as conversationStore from './conversationStore.js';
+import * as approvalService from './approvalService.js';
 
 const EMPLOYEES_FILE = path.join(DATA_DIR, 'employees.json');
+const WORKSPACES_DIR = path.join(DATA_DIR, 'workspaces');
+const AGENTS_WORKSPACES_DIR = path.join(WORKSPACES_DIR, 'agents');
+const SHARED_WORKSPACE_DIR = path.join(WORKSPACES_DIR, 'shared');
 const MAX_MESSAGES_PER_THREAD = 300;
+const COMPACT_KEEP_RECENT = 14;
+const AUTO_COMPACT_TRIGGER = 30;
+
+fs.mkdirSync(AGENTS_WORKSPACES_DIR, { recursive: true });
+fs.mkdirSync(SHARED_WORKSPACE_DIR, { recursive: true });
+
+function safeSlugId(val) {
+  return String(val || 'default')
+    .toLowerCase()
+    .replace(/[^a-z0-9-_]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48) || 'default';
+}
+
+export function ensureAgentWorkspace(agentId) {
+  const dir = path.join(AGENTS_WORKSPACES_DIR, safeSlugId(agentId));
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function resolveWorkspaceTarget(scope = 'shared', agentId = 'manager', filename = null) {
+  const rootDir =
+    scope === 'agent' ? ensureAgentWorkspace(agentId) : SHARED_WORKSPACE_DIR;
+  fs.mkdirSync(rootDir, { recursive: true });
+  if (!filename) return { rootDir, filePath: null };
+
+  const cleanName = String(filename || '')
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
+    .trim();
+  if (!cleanName || cleanName.includes('..')) {
+    throw new Error('Invalid workspace file name');
+  }
+  const resolved = path.resolve(rootDir, cleanName);
+  const rel = path.relative(rootDir, resolved);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error('Path traversal outside workspace is not allowed');
+  }
+  return { rootDir, filePath: resolved, relativeName: rel.replace(/\\/g, '/') };
+}
+
+export function listWorkspaceFiles(scope = 'shared', agentId = 'manager') {
+  const { rootDir } = resolveWorkspaceTarget(scope, agentId);
+  const results = [];
+  const walk = (dir, prefix = '') => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        walk(full, rel);
+      } else if (entry.isFile()) {
+        const st = fs.statSync(full);
+        results.push({
+          name: rel,
+          size: st.size,
+          updatedAt: st.mtime.toISOString(),
+          scope: scope === 'agent' ? 'agent' : 'shared',
+        });
+      }
+    }
+  };
+  walk(rootDir);
+  return {
+    scope: scope === 'agent' ? 'agent' : 'shared',
+    agentId: scope === 'agent' ? safeSlugId(agentId) : null,
+    directory: rootDir,
+    files: results.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+  };
+}
+
+export function readWorkspaceFile(scope = 'shared', agentId = 'manager', filename) {
+  const { filePath, relativeName } = resolveWorkspaceTarget(scope, agentId, filename);
+  if (!filePath || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+    throw new Error(`Workspace file not found: ${filename}`);
+  }
+  const raw = fs.readFileSync(filePath, 'utf8');
+  return {
+    scope: scope === 'agent' ? 'agent' : 'shared',
+    name: relativeName,
+    content: raw.slice(0, 65536),
+    truncated: raw.length > 65536,
+  };
+}
+
+export function writeWorkspaceFile(scope = 'shared', agentId = 'manager', filename, content = '') {
+  const { filePath, relativeName } = resolveWorkspaceTarget(scope, agentId, filename);
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, String(content || ''), 'utf8');
+  const st = fs.statSync(filePath);
+  broadcastEvent('team_updated', {
+    action: 'workspace_file',
+    scope,
+    agentId,
+    name: relativeName,
+  });
+  return {
+    scope: scope === 'agent' ? 'agent' : 'shared',
+    name: relativeName,
+    size: st.size,
+    updatedAt: st.mtime.toISOString(),
+    filePath,
+  };
+}
+
+export function deleteWorkspaceFile(scope = 'shared', agentId = 'manager', filename) {
+  const { filePath, relativeName } = resolveWorkspaceTarget(scope, agentId, filename);
+  if (!filePath || !fs.existsSync(filePath)) {
+    throw new Error(`Workspace file not found: ${filename}`);
+  }
+  fs.unlinkSync(filePath);
+  broadcastEvent('team_updated', {
+    action: 'workspace_file_deleted',
+    scope,
+    agentId,
+    name: relativeName,
+  });
+  return { deleted: true, name: relativeName };
+}
 
 export const AVATAR_SHAPES = ['pill', 'cloud', 'scallop', 'diamond', 'triangle', 'pentagon', 'hexagon'];
 
@@ -291,6 +413,18 @@ function loadStore() {
 
 store = loadStore();
 
+for (const emp of store.employees) {
+  if (!emp.workspaceDir || !fs.existsSync(emp.workspaceDir)) {
+    emp.workspaceDir = ensureAgentWorkspace(emp.id);
+  }
+  if (typeof emp.contextSummary !== 'string') emp.contextSummary = '';
+  if (typeof emp.compactedCount !== 'number') emp.compactedCount = 0;
+}
+for (const ch of store.channels) {
+  if (typeof ch.contextSummary !== 'string') ch.contextSummary = '';
+  if (typeof ch.compactedCount !== 'number') ch.compactedCount = 0;
+}
+
 function mapConversationMessagesToManager(convMessages, emp) {
   return (convMessages || []).slice(-MAX_MESSAGES_PER_THREAD).map((m) => {
     if (m.role === 'user') {
@@ -373,10 +507,14 @@ function serializeEmployee(emp, includeMessages = true) {
     color: emp.color || '#22b8cf',
     pinnedInDock: Boolean(emp.pinnedInDock),
     cwd: emp.cwd || ROOT_DIR,
+    workspaceDir: emp.workspaceDir || ensureAgentWorkspace(emp.id),
     preferredProvider: emp.preferredProvider || null,
     preferredModel: emp.preferredModel || null,
     builtIn: Boolean(emp.builtIn),
     instructions: emp.instructions || '',
+    hasContextSummary: Boolean(emp.contextSummary),
+    contextSummary: emp.contextSummary || '',
+    compactedCount: emp.compactedCount || 0,
     status: liveWorkingIds.has(emp.id) ? 'working' : 'idle',
     updatedAt: emp.updatedAt,
     messageCount: emp.messages?.length || 0,
@@ -398,6 +536,9 @@ function serializeChannel(ch, includeMessages = true) {
     subtitle: ch.subtitle || '',
     memberIds: ch.memberIds || [],
     leadAgentId: ch.leadAgentId || null,
+    hasContextSummary: Boolean(ch.contextSummary),
+    contextSummary: ch.contextSummary || '',
+    compactedCount: ch.compactedCount || 0,
     updatedAt: ch.updatedAt,
     messageCount: ch.messages?.length || 0,
     lastPreview: lastMsg
@@ -482,6 +623,9 @@ export function createEmployee({
     preferredProvider: preferredProvider || null,
     preferredModel: preferredModel || null,
     builtIn: false,
+    workspaceDir: ensureAgentWorkspace(id),
+    contextSummary: '',
+    compactedCount: 0,
     updatedAt: now,
     instructions:
       String(instructions || '').trim() ||
@@ -603,11 +747,15 @@ export function clearThread(targetType, targetId) {
     const ch = store.channels.find((c) => c.id === targetId);
     if (!ch) throw new Error('Channel not found');
     ch.messages = [];
+    ch.contextSummary = '';
+    ch.compactedCount = 0;
     ch.updatedAt = now;
   } else {
     const emp = store.employees.find((e) => e.id === targetId);
     if (!emp) throw new Error('Employee not found');
     emp.messages = [];
+    emp.contextSummary = '';
+    emp.compactedCount = 0;
     emp.updatedAt = now;
     if (emp.id === 'manager') {
       conversationStore.clearActiveConversation({ skipManagerSync: true });
@@ -618,12 +766,128 @@ export function clearThread(targetType, targetId) {
   return getTeamState();
 }
 
+const compactingKeys = new Set();
+
+export async function compactThread(targetType = 'employee', targetId) {
+  const key = `${targetType}:${targetId}`;
+  if (compactingKeys.has(key)) {
+    return { skipped: true, reason: 'Already compacting', team: getTeamState() };
+  }
+
+  const target =
+    targetType === 'channel'
+      ? store.channels.find((c) => c.id === targetId)
+      : store.employees.find((e) => e.id === targetId);
+  if (!target) throw new Error(`Target not found: ${key}`);
+
+  const msgs = target.messages || [];
+  if (msgs.length <= 4) {
+    return {
+      compacted: false,
+      summary: target.contextSummary || '',
+      messageCount: msgs.length,
+      team: getTeamState(),
+    };
+  }
+
+  compactingKeys.add(key);
+  try {
+    const keepCount = Math.min(COMPACT_KEEP_RECENT, Math.max(2, Math.floor(msgs.length / 2)));
+    const older = msgs.slice(0, msgs.length - keepCount);
+    if (older.length === 0) {
+      return {
+        compacted: false,
+        summary: target.contextSummary || '',
+        messageCount: msgs.length,
+        team: getTeamState(),
+      };
+    }
+
+    const transcript = older
+      .map((m) => {
+        const who = m.role === 'user' ? m.senderName || 'User' : m.authorName || target.name;
+        return `${who}: ${String(m.content || '').replace(/\s+/g, ' ').slice(0, 260)}`;
+      })
+      .join('\n');
+
+    const prompt = [
+      'Summarize the earlier conversation turns into a crisp bulleted context memory (decisions made, files edited, constraints, open items). Under 160 words.',
+      target.contextSummary ? `Previous Summary:\n${target.contextSummary}` : '',
+      `Turns to Compact:\n${transcript}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    let nextSummary;
+    try {
+      nextSummary = (await llmService.runSmallTask(prompt))?.trim();
+    } catch {
+      nextSummary = older
+        .slice(-6)
+        .map((m) => `- ${m.role === 'user' ? 'User' : m.authorName || target.name}: ${String(m.content || '').slice(0, 100)}`)
+        .join('\n');
+    }
+
+    if (nextSummary) {
+      target.contextSummary = nextSummary;
+      target.compactedCount = (target.compactedCount || 0) + older.length;
+      target.messages = msgs.slice(-keepCount);
+      target.updatedAt = new Date().toISOString();
+      saveStore();
+      broadcastEvent('team_updated', {
+        action: 'thread_compacted',
+        targetType,
+        targetId,
+      });
+    }
+
+    return {
+      compacted: Boolean(nextSummary),
+      summary: target.contextSummary || '',
+      compactedMessages: older.length,
+      remainingMessages: target.messages.length,
+      team: getTeamState(),
+    };
+  } finally {
+    compactingKeys.delete(key);
+  }
+}
+
+function maybeAutoCompact(targetType, target) {
+  if (!target || (target.messages?.length || 0) < AUTO_COMPACT_TRIGGER) return;
+  compactThread(targetType, target.id).catch(() => {});
+}
+
 function buildEmployeeTools(emp, { depth = 0 } = {}) {
   const workdir = emp.cwd || ROOT_DIR;
-  const codingTools = codingEngine.getCodingToolDefinitions().map((t) => ({
-    ...t,
-    execute: (args) => codingEngine.executeCodingTool(t.fnName, args, workdir),
-  }));
+  const wrapWithApproval = (toolDef) => ({
+    ...toolDef,
+    execute: async (args) => {
+      if (approvalService.requiresApproval(toolDef.fnName, args)) {
+        const decision = await approvalService.requestApproval({
+          agentId: emp.id,
+          agentName: emp.name,
+          toolName: toolDef.fnName,
+          summary: `${emp.name} wants to run ${toolDef.fnName}`,
+          args,
+        });
+        if (!decision.approved) {
+          return {
+            ok: false,
+            serverName: toolDef.serverName || 'Approval Inbox',
+            toolName: toolDef.toolName || toolDef.fnName,
+            output: decision.reason || 'Action denied by user via Approval Inbox.',
+          };
+        }
+      }
+      if (toolDef.fnName.startsWith('jarvis__code_')) {
+        return codingEngine.executeCodingTool(toolDef.fnName, args, workdir);
+      }
+      return toolDef.execute(args);
+    },
+  });
+
+  const codingTools = codingEngine.getCodingToolDefinitions().map((t) => wrapWithApproval(t));
 
   const utilityToolNames = new Set([
     'jarvis__browser_open',
@@ -638,7 +902,8 @@ function buildEmployeeTools(emp, { depth = 0 } = {}) {
   ]);
   const utilityTools = nativeTools
     .getNativeTools(llmService.dispatchParallelAiTask)
-    .filter((t) => utilityToolNames.has(t.fnName));
+    .filter((t) => utilityToolNames.has(t.fnName))
+    .map((t) => wrapWithApproval(t));
 
   const teamTools = [
     {
@@ -804,6 +1069,70 @@ function buildEmployeeTools(emp, { depth = 0 } = {}) {
         };
       },
     },
+    {
+      fnName: 'team__share_file',
+      serverId: 'team',
+      serverName: 'Shared Workspace',
+      toolName: 'share_file',
+      description:
+        'Write a report, spec, script, or artifact to the team Shared Workspace (shared/) or your dedicated agent workspace.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          filename: { type: 'string', description: 'Relative filename, e.g. "audit-report.md"' },
+          content: { type: 'string', description: 'File contents (UTF-8 text/Markdown/code)' },
+          scope: {
+            type: 'string',
+            enum: ['shared', 'agent'],
+            description: 'Target workspace: "shared" (visible to all teammates) or "agent" (your private scratch folder)',
+          },
+        },
+        required: ['filename', 'content'],
+      },
+      execute: async (args) => {
+        const scope = args.scope === 'agent' ? 'agent' : 'shared';
+        const saved = writeWorkspaceFile(scope, emp.id, args.filename, args.content || '');
+        const handoff = {
+          type: 'file',
+          target: scope === 'shared' ? `shared/${saved.name}` : `agent/${saved.name}`,
+          summary: `${saved.size} bytes`,
+        };
+        return {
+          ok: true,
+          serverName: 'Shared Workspace',
+          toolName: 'share_file',
+          fileChanged: saved.filePath,
+          teamHandoff: handoff,
+          output: JSON.stringify(saved),
+        };
+      },
+    },
+    {
+      fnName: 'team__list_workspace_files',
+      serverId: 'team',
+      serverName: 'Shared Workspace',
+      toolName: 'list_workspace_files',
+      description: 'List files stored in both the Shared Workspace (shared/) and your dedicated agent workspace.',
+      inputSchema: {
+        type: 'object',
+        properties: {},
+      },
+      execute: async () => {
+        const shared = listWorkspaceFiles('shared', emp.id);
+        const agent = listWorkspaceFiles('agent', emp.id);
+        return {
+          ok: true,
+          serverName: 'Shared Workspace',
+          toolName: 'list_workspace_files',
+          output: JSON.stringify({
+            sharedDirectory: shared.directory,
+            sharedFiles: shared.files,
+            agentDirectory: agent.directory,
+            agentFiles: agent.files,
+          }),
+        };
+      },
+    },
   ];
 
   if (depth < 1) {
@@ -876,9 +1205,12 @@ function buildEmployeeSystemPrompt(emp, { channel = null } = {}) {
     .map((e) => `- **${e.name}** (\`id: "${e.id}"\`) — ${e.role}`)
     .join('\n');
 
+  const agentWs = emp.workspaceDir || ensureAgentWorkspace(emp.id);
   let sys = `You are **${emp.name}**, an autonomous AI employee inside the J.A.R.V.I.S. OpenBot Workspace.
 Role: ${emp.role}
 Default Working Directory (cwd): ${emp.cwd || ROOT_DIR}
+Dedicated Agent Workspace: ${agentWs}
+Team Shared Folder: ${SHARED_WORKSPACE_DIR}
 
 # Specialist Instructions
 ${emp.instructions}
@@ -887,14 +1219,21 @@ ${emp.instructions}
 ${rosterSummary}
 
 # Engineering & Execution Standards (Claude Code Parity)
-- You have direct access to Claude Code-grade codebase tools (\`jarvis__code_glob\`, \`jarvis__code_grep\`, \`jarvis__code_read\`, \`jarvis__code_edit\`, \`jarvis__code_write\`, \`jarvis__code_bash\`, \`jarvis__code_git\`) plus browser/web tools and team tools (\`team__delegate_to_employee\`, \`team__post_channel\`, \`team__remember_finding\`, \`team__create_skill\`).
+- You have direct access to Claude Code-grade codebase tools (\`jarvis__code_glob\`, \`jarvis__code_grep\`, \`jarvis__code_read\`, \`jarvis__code_edit\`, \`jarvis__code_write\`, \`jarvis__code_bash\`, \`jarvis__code_git\`), Shared Workspace file tools (\`team__share_file\`, \`team__list_workspace_files\`), browser/web tools, and team tools (\`team__delegate_to_employee\`, \`team__post_channel\`, \`team__remember_finding\`, \`team__create_skill\`).
 - Never guess file contents: always inspect files with \`jarvis__code_read\` before calling \`jarvis__code_edit\`.
 - Prefer minimal, clean, production-ready implementations with zero placeholder code.
 - Structure substantial reports cleanly with clear headings/numbered takeaways, and concisely note any skills created, memory/channel handoffs, or files written.`;
 
+  if (emp.contextSummary) {
+    sys += `\n\n# Compacted Earlier Memory (${emp.compactedCount || 0} earlier turns summarized)\n${emp.contextSummary}`;
+  }
+
   if (channel) {
     sys += `\n\n# Active Channel Context
 You are responding inside the shared team channel **#${channel.name}** (${channel.subtitle}). Keep your response collaborative, direct, and attributed to your expertise as **${emp.name}**.`;
+    if (channel.contextSummary) {
+      sys += `\n\n# Compacted Channel Context\n${channel.contextSummary}`;
+    }
   }
 
   return sys;
@@ -1086,6 +1425,7 @@ export async function streamTeamMessage({
       channel.updatedAt = doneIso;
       saveStore();
       broadcastEvent('team_updated', { action: 'channel_message', channelId: channel.id });
+      maybeAutoCompact('channel', channel);
       return { ...res, ...artifacts, message: savedMsg };
     } finally {
       setEmployeeWorking(responder.id, false);
@@ -1164,6 +1504,7 @@ export async function streamTeamMessage({
       );
     }
     broadcastEvent('team_updated', { action: 'employee_message', employeeId: emp.id });
+    maybeAutoCompact('employee', emp);
     return { ...res, ...artifacts, message: savedMsg };
   } finally {
     setEmployeeWorking(emp.id, false);

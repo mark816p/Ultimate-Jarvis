@@ -1,7 +1,7 @@
 {
   "name": "jarvis-assistant",
-  "version": "2.8.0",
-  "description": "J.A.R.V.I.S. AI Assistant native Windows desktop app (Tauri v2 + WebView2, no Electron) with instant openWakeWord + webrtcvad voice detection, browser Silero VAD, streaming sentence-level TTS, fast flash-lite voice routing, OpenBot Employee Agents workspace, Claude Code-grade coding engine, and Obsidian Memory",
+  "version": "2.9.0",
+  "description": "J.A.R.V.I.S. AI Assistant native Windows desktop app (Tauri v2 + WebView2, no Electron) with full OpenBot parity (dedicated workspaces & shared files, crash-safe FIFO queue, Approval Inbox, context auto-compacting, hot-swap per-agent models, Agent/Skill Marketplace + GitHub URL import), instant openWakeWord + Silero VAD voice, streaming sentence TTS, and Obsidian Memory",
   "type": "module",
   "scripts": {
     "prebuild": "node scripts/copy-vad-assets.mjs",

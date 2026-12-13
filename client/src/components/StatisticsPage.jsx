@@ -296,7 +296,7 @@ export default function StatisticsPage() {
                     <th className="py-1.5 pr-3 font-medium whitespace-nowrap">Source</th>
                     <th className="py-1.5 pr-3 font-medium whitespace-nowrap">Model</th>
                     <th className="py-1.5 pr-3 text-right font-medium whitespace-nowrap">Tokens</th>
-                    <th className="py-1.5 text-right font-medium whitespace-nowrap">Latency</th>
+                    <th className="py-1.5 pr-3 text-right font-medium whitespace-nowrap">Latency</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/[0.05] font-mono text-[11px]">
@@ -316,7 +316,7 @@ export default function StatisticsPage() {
                         </div>
                       </td>
                       <td className="py-1.5 pr-3 text-right whitespace-nowrap">{log.tokens}</td>
-                      <td className="py-1.5 text-right text-[#f0a58d] whitespace-nowrap">
+                      <td className="py-1.5 pr-3 text-right text-[#f0a58d] whitespace-nowrap">
                         {log.latencyMs}ms
                       </td>
                     </tr>

@@ -45,6 +45,8 @@ export default function App() {
   const [toolTick, setToolTick] = useState(0);
   const [activeTasks, setActiveTasks] = useState([]);
   const [team, setTeam] = useState({ employees: [], channels: [], workingIds: [] });
+  const [teamQueue, setTeamQueue] = useState({ paused: false, items: [] });
+  const [approvals, setApprovals] = useState({ mode: 'safe', pending: [], history: [] });
   const [shutdownBanner, setShutdownBanner] = useState(false);
 
   const loadTeam = useCallback(async () => {
@@ -53,6 +55,24 @@ export default function App() {
       if (res.ok) {
         const data = await res.json();
         setTeam(data);
+      }
+    } catch {}
+  }, []);
+
+  const loadTeamQueue = useCallback(async () => {
+    try {
+      const res = await fetch('/api/team/queue');
+      if (res.ok) {
+        setTeamQueue(await res.json());
+      }
+    } catch {}
+  }, []);
+
+  const loadApprovals = useCallback(async () => {
+    try {
+      const res = await fetch('/api/approvals');
+      if (res.ok) {
+        setApprovals(await res.json());
       }
     } catch {}
   }, []);
@@ -129,8 +149,10 @@ export default function App() {
     }
     loadActiveTasks();
     loadTeam();
+    loadTeamQueue();
+    loadApprovals();
     loadModels(false);
-  }, [loadActiveTasks, loadTeam, loadModels]);
+  }, [loadActiveTasks, loadTeam, loadTeamQueue, loadApprovals, loadModels]);
 
   useEffect(() => {
     loadInitial();
@@ -226,6 +248,20 @@ export default function App() {
     });
     es.addEventListener('team_updated', () => {
       loadTeam();
+    });
+    es.addEventListener('team_queue_updated', (e) => {
+      try {
+        setTeamQueue(JSON.parse(e.data));
+      } catch {
+        loadTeamQueue();
+      }
+    });
+    es.addEventListener('approvals_updated', (e) => {
+      try {
+        setApprovals(JSON.parse(e.data));
+      } catch {
+        loadApprovals();
+      }
     });
     es.addEventListener('team_status', (e) => {
       try {
@@ -541,6 +577,7 @@ export default function App() {
         wakeStatus={wakeStatus}
         runningTasksCount={runningTasksCount}
         workingAgentsCount={team.workingIds?.length || 0}
+        pendingApprovalsCount={approvals.pending?.length || 0}
         onShutdown={handleShutdown}
       />
 
@@ -564,6 +601,11 @@ export default function App() {
           <TeamWorkspacePage
             team={team}
             onRefreshTeam={loadTeam}
+            models={models}
+            teamQueue={teamQueue}
+            onRefreshQueue={loadTeamQueue}
+            approvals={approvals}
+            onRefreshApprovals={loadApprovals}
             voiceState={voiceState}
             onToggleMic={startListening}
             onSpeakText={speakText}

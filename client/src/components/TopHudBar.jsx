@@ -22,6 +22,7 @@ const TopHudBar = React.memo(function TopHudBar({
   wakeStatus,
   runningTasksCount = 0,
   workingAgentsCount = 0,
+  pendingApprovalsCount = 0,
   onShutdown,
 }) {
   const [now, setNow] = useState(() => new Date());
@@ -149,7 +150,7 @@ const TopHudBar = React.memo(function TopHudBar({
           {/* Unified View Switcher Pill + Inline Actions */}
           <nav
             aria-label="JARVIS navigation"
-            className={`mt-1.5 max-w-full flex items-center gap-0.5 sm:gap-1 rounded-full border px-1.5 sm:px-2 py-0.5 backdrop-blur-sm overflow-x-auto transition-all duration-300 ease-out ${
+            className={`mt-1.5 max-w-full flex items-center gap-0.5 sm:gap-1 rounded-full border px-2 sm:px-3 py-0.5 backdrop-blur-sm overflow-x-auto transition-all duration-300 ease-out ${
               isHud
                 ? 'border-[#5ce1ff]/20 bg-[#031018]/75'
                 : 'border-white/[0.12] bg-[#181817]/90 shadow-lg'
@@ -172,6 +173,14 @@ const TopHudBar = React.memo(function TopHudBar({
                   }`}
                 >
                   {item.label}
+                  {item.id === 'team' && pendingApprovalsCount > 0 && (
+                    <span
+                      title={`${pendingApprovalsCount} pending approvals`}
+                      className="px-1.5 py-px rounded-full text-[9px] font-mono-hud animate-pulse bg-amber-500/25 text-amber-300"
+                    >
+                      !{pendingApprovalsCount}
+                    </span>
+                  )}
                   {item.id === 'team' && workingAgentsCount > 0 && (
                     <span className="px-1.5 py-px rounded-full text-[9px] font-mono-hud animate-pulse bg-emerald-500/25 text-emerald-300">
                       {workingAgentsCount}
@@ -232,7 +241,7 @@ const TopHudBar = React.memo(function TopHudBar({
             <button
               onClick={onShutdown}
               title="Power down J.A.R.V.I.S."
-              className={`p-1 transition-colors cursor-pointer shrink-0 ${
+              className={`p-1 pr-1.5 transition-colors cursor-pointer shrink-0 ${
                 isHud
                   ? 'text-[#7ab8cc]/70 hover:text-rose-400'
                   : 'text-[#9b9b99] hover:text-rose-400'

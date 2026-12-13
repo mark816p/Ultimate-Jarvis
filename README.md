@@ -3,6 +3,7 @@
 A full-stack **J.A.R.V.I.S.** AI Assistant featuring a 1:1 cyan-on-black HUD, dual-tier **Gemini API + OpenCode** routing, **always-on headless wake word (`"Jarvis"`) with rolling-transcript conversation jumping**, **Claude Code CLI** coding via OpenCode, **Windows App & Playwright Browser Control**, **concurrent multi-tasking**, natural **ElevenLabs** voice synthesis, **Obsidian** persistent memory, **MCP servers**, and modular **`SKILL.md` skills**.
 
 ## Highlights
+- **OpenBot Full Workspace Parity (v2.9.0)**: Dedicated per-agent & Shared workspaces (`team__share_file`), crash-safe persistent FIFO task queue, Human-in-the-Loop Approval Inbox (`safe` / `strict` / `auto`), per-thread context auto-compacting, hot-swappable per-agent provider/model switcher, and built-in Agent/Skill Marketplace + GitHub `SKILL.md` URL importer — with **Chat**, **Manager**, and **Voice ORB** synchronized in real time.
 - **Unified Top Bar & Dual Theme**: Seamless 60fps transitions from the 1:1 cyan-on-black Arc Reactor HUD Orb to Warm Dark Claude/ChatGPT workspace tabs (`Chat`, `Active Tasks`, `Tasks`, `Stats`, `Memory`, `Tools`).
 - **Instant Hybrid Voice + Reflexes (v2.7.0)**:
   - Instant `"Hey Jarvis"` wake-word detection via **openWakeWord** (`onnx`) paired with a **webrtcvad** endpointing frontend (300ms hangover, zero RMS-noise stalls).

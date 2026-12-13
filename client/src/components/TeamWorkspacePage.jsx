@@ -19,8 +19,19 @@ import {
   Copy,
   Check,
   X,
+  FolderOpen,
+  ListChecks,
+  ShieldAlert,
+  Store,
+  Minimize2,
 } from 'lucide-react';
 import { EmployeeAvatar, ChannelClusterAvatar } from './EmployeeAvatar';
+import {
+  QueueDrawer,
+  ApprovalInboxDrawer,
+  WorkspaceFilesDrawer,
+  MarketplaceModal,
+} from './OpenBotPanels';
 
 const AVATAR_SHAPES = ['pill', 'cloud', 'scallop', 'diamond', 'triangle', 'pentagon', 'hexagon'];
 const AVATAR_COLORS = [
@@ -264,6 +275,11 @@ function ToolCallsStrip({ toolCalls = [] }) {
 export default function TeamWorkspacePage({
   team,
   onRefreshTeam,
+  models = { gemini: [], opencode: [] },
+  teamQueue = { paused: false, items: [] },
+  onRefreshQueue,
+  approvals = { mode: 'safe', pending: [], history: [] },
+  onRefreshApprovals,
   voiceState,
   onToggleMic,
   onSpeakText,
@@ -277,8 +293,10 @@ export default function TeamWorkspacePage({
   const [filterMode, setFilterMode] = useState('all'); // 'all' | 'channels' | 'agents'
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const [compacting, setCompacting] = useState(false);
   const [liveStreamMsg, setLiveStreamMsg] = useState(null);
   const [modalMode, setModalMode] = useState(null); // 'hire' | 'edit' | 'channel' | null
+  const [activeDrawer, setActiveDrawer] = useState(null); // 'queue' | 'approvals' | 'files' | 'marketplace' | null
 
   // Modal form state
   const [formName, setFormName] = useState('');
@@ -677,6 +695,14 @@ export default function TeamWorkspacePage({
           </button>
           <button
             type="button"
+            onClick={() => setActiveDrawer('marketplace')}
+            title="OpenBot Marketplace (Agents & Skills)"
+            className="p-1.5 rounded-lg text-[#d97757] hover:text-white hover:bg-[#232322] transition-colors cursor-pointer"
+          >
+            <Store className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
             onClick={openHireModal}
             title="Hire Employee Agent"
             className="p-1.5 rounded-lg text-[#8e8e8b] hover:text-white hover:bg-[#232322] transition-colors cursor-pointer"
@@ -816,29 +842,126 @@ export default function TeamWorkspacePage({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             {selected.type === 'employee' && activeEmployee && (
-              <>
-                <button
-                  type="button"
-                  onClick={openEditModal}
-                  title={`Working directory: ${activeEmployee.cwd}`}
-                  className="px-2.5 py-1 rounded-lg bg-[#262625] hover:bg-[#2f2f2d] border border-white/[0.08] text-[11.5px] font-mono text-[#c8c8c6] inline-flex items-center gap-1.5 max-w-[210px] truncate cursor-pointer"
-                >
-                  <FolderGit2 className="w-3.5 h-3.5 text-[#d97757] shrink-0" />
-                  <span className="truncate">
-                    {String(activeEmployee.cwd || '').split(/[\\/]/).pop() || 'workspace'}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={openEditModal}
-                  title="Configure Employee"
-                  className="p-1.5 rounded-lg bg-[#262625] hover:bg-[#2f2f2d] border border-white/[0.08] text-[#b4b4b2] hover:text-white cursor-pointer"
-                >
-                  <Settings2 className="w-3.5 h-3.5" />
-                </button>
-              </>
+              <select
+                aria-label="Hot-swap agent model"
+                value={
+                  activeEmployee.preferredProvider && activeEmployee.preferredModel
+                    ? `${activeEmployee.preferredProvider}::${activeEmployee.preferredModel}`
+                    : ''
+                }
+                onChange={async (e) => {
+                  const val = e.target.value;
+                  const [prov, mod] = val ? val.split('::') : [null, null];
+                  await fetch(`/api/team/employees/${encodeURIComponent(activeEmployee.id)}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      preferredProvider: prov || null,
+                      preferredModel: mod || null,
+                    }),
+                  });
+                  await onRefreshTeam?.();
+                }}
+                className="px-2 py-1 rounded-lg bg-[#262625] border border-white/[0.08] text-[11px] font-mono text-[#c8c8c6] max-w-[175px] outline-none cursor-pointer"
+              >
+                <option value="">Engine: Auto Default</option>
+                {(models?.gemini || []).map((m) => (
+                  <option key={`g-${m.id}`} value={`gemini::${m.id}`}>
+                    Gemini · {m.name || m.id}
+                  </option>
+                ))}
+                {(models?.opencode || []).map((m) => (
+                  <option key={`o-${m.id}`} value={`opencode::${m.id}`}>
+                    OpenCode · {m.name || m.id}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <button
+              type="button"
+              disabled={compacting}
+              onClick={async () => {
+                const targetId = selected.type === 'channel' ? activeChannel?.id : activeEmployee?.id;
+                if (!targetId) return;
+                setCompacting(true);
+                try {
+                  await fetch('/api/team/compact', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ targetType: selected.type, targetId }),
+                  });
+                  await onRefreshTeam?.();
+                } finally {
+                  setCompacting(false);
+                }
+              }}
+              title="Compact earlier conversation turns into memory"
+              className="px-2 py-1 rounded-lg bg-[#262625] hover:bg-[#2f2f2d] border border-white/[0.08] text-[11px] text-[#c8c8c6] hover:text-white inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Minimize2 className="w-3 h-3 text-[#d97757]" />
+              {compacting ? '...' : 'Compact'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveDrawer('files')}
+              title="Dedicated Workspace & Shared Folder"
+              className="px-2 py-1 rounded-lg bg-[#262625] hover:bg-[#2f2f2d] border border-white/[0.08] text-[11px] text-[#c8c8c6] hover:text-white inline-flex items-center gap-1 cursor-pointer"
+            >
+              <FolderOpen className="w-3.5 h-3.5 text-[#d97757]" />
+              Files
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveDrawer('queue')}
+              title="FIFO Task Queue"
+              className="px-2 py-1 rounded-lg bg-[#262625] hover:bg-[#2f2f2d] border border-white/[0.08] text-[11px] text-[#c8c8c6] hover:text-white inline-flex items-center gap-1 cursor-pointer"
+            >
+              <ListChecks className="w-3.5 h-3.5 text-sky-400" />
+              Queue
+              {(teamQueue?.items || []).filter((i) =>
+                ['queued', 'running', 'interrupted'].includes(i.status)
+              ).length > 0 && (
+                <span className="px-1.5 rounded-full bg-sky-500/25 text-sky-300 font-mono text-[10px]">
+                  {(teamQueue?.items || []).filter((i) =>
+                    ['queued', 'running', 'interrupted'].includes(i.status)
+                  ).length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveDrawer('approvals')}
+              title="Approval Inbox"
+              className={`px-2 py-1 rounded-lg border text-[11px] inline-flex items-center gap-1 cursor-pointer ${
+                (approvals?.pending?.length || 0) > 0
+                  ? 'bg-amber-500/20 border-amber-400/50 text-amber-200 animate-pulse'
+                  : 'bg-[#262625] hover:bg-[#2f2f2d] border-white/[0.08] text-[#c8c8c6] hover:text-white'
+              }`}
+            >
+              <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
+              Inbox
+              {(approvals?.pending?.length || 0) > 0 && (
+                <span className="px-1 rounded-full bg-amber-400/30 font-mono text-[10px]">
+                  {approvals.pending.length}
+                </span>
+              )}
+            </button>
+
+            {selected.type === 'employee' && activeEmployee && (
+              <button
+                type="button"
+                onClick={openEditModal}
+                title="Configure Employee"
+                className="p-1.5 rounded-lg bg-[#262625] hover:bg-[#2f2f2d] border border-white/[0.08] text-[#b4b4b2] hover:text-white cursor-pointer"
+              >
+                <Settings2 className="w-3.5 h-3.5" />
+              </button>
             )}
             <button
               type="button"
@@ -1059,6 +1182,30 @@ export default function TeamWorkspacePage({
                 )}
               </button>
             )}
+
+            <button
+              type="button"
+              disabled={!input.trim()}
+              onClick={async () => {
+                const targetId = selected.type === 'channel' ? activeChannel?.id : activeEmployee?.id;
+                if (!targetId || !input.trim()) return;
+                await fetch('/api/team/queue', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    targetType: selected.type,
+                    targetId,
+                    message: input.trim(),
+                  }),
+                });
+                setInput('');
+                await onRefreshQueue?.();
+              }}
+              title="Add to crash-safe FIFO Queue"
+              className="px-2 py-1 rounded-full bg-[#353533] hover:bg-[#444442] disabled:opacity-40 text-[11px] font-mono text-[#c8c8c6] hover:text-white cursor-pointer shrink-0"
+            >
+              +Queue
+            </button>
 
             <button
               type="submit"
@@ -1284,6 +1431,37 @@ export default function TeamWorkspacePage({
           </div>
         </div>
       )}
+
+      <QueueDrawer
+        open={activeDrawer === 'queue'}
+        onClose={() => setActiveDrawer(null)}
+        queue={teamQueue}
+        activeTarget={{
+          type: selected.type,
+          id: selected.type === 'channel' ? activeChannel?.id : activeEmployee?.id,
+          label: activeTitle,
+        }}
+        onRefreshQueue={onRefreshQueue}
+      />
+
+      <ApprovalInboxDrawer
+        open={activeDrawer === 'approvals'}
+        onClose={() => setActiveDrawer(null)}
+        approvals={approvals}
+        onRefreshApprovals={onRefreshApprovals}
+      />
+
+      <WorkspaceFilesDrawer
+        open={activeDrawer === 'files'}
+        onClose={() => setActiveDrawer(null)}
+        activeEmployeeId={activeEmployee?.id || 'manager'}
+      />
+
+      <MarketplaceModal
+        open={activeDrawer === 'marketplace'}
+        onClose={() => setActiveDrawer(null)}
+        onRefreshTeam={onRefreshTeam}
+      />
     </div>
   );
 }

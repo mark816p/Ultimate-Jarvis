@@ -28,6 +28,9 @@ import * as claudeCodeService from './claudeCodeService.js';
 import * as wakeWordService from './wakeWordService.js';
 import * as voiceReflexes from './voiceReflexes.js';
 import * as employeeSystem from './employeeSystem.js';
+import * as approvalService from './approvalService.js';
+import * as employeeQueue from './employeeQueue.js';
+import * as marketplaceCatalog from './marketplaceCatalog.js';
 
 const app = express();
 app.use(cors());
@@ -56,6 +59,8 @@ app.get('/api/events', (req, res) => {
   res.flushHeaders?.();
   res.write(`event: opencode_status\ndata: ${JSON.stringify(llmService.getOpencodeStatus())}\n\n`);
   res.write(`event: wake_status\ndata: ${JSON.stringify(wakeWordService.getStatus())}\n\n`);
+  res.write(`event: approvals_updated\ndata: ${JSON.stringify(approvalService.getApprovalState())}\n\n`);
+  res.write(`event: team_queue_updated\ndata: ${JSON.stringify(employeeQueue.getQueueState())}\n\n`);
   registerSseClient(res);
 });
 
@@ -385,6 +390,163 @@ app.post('/api/team/message/stream', async (req, res) => {
       sendSse('error', { error: err.message });
       if (!res.writableEnded) res.end();
     }
+  }
+});
+
+// --- OpenBot Workspaces & Shared File Exchange ---
+
+app.get('/api/team/files', (req, res) => {
+  try {
+    const scope = req.query.scope === 'agent' ? 'agent' : 'shared';
+    const agentId = String(req.query.agentId || 'manager');
+    res.json(employeeSystem.listWorkspaceFiles(scope, agentId));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/team/files/read', (req, res) => {
+  try {
+    const scope = req.query.scope === 'agent' ? 'agent' : 'shared';
+    const agentId = String(req.query.agentId || 'manager');
+    const name = String(req.query.name || '');
+    res.json(employeeSystem.readWorkspaceFile(scope, agentId, name));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/team/files', (req, res) => {
+  try {
+    const { scope = 'shared', agentId = 'manager', name, content = '' } = req.body || {};
+    res.json(employeeSystem.writeWorkspaceFile(scope, agentId, name, content));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/team/files', (req, res) => {
+  try {
+    const scope = req.query.scope === 'agent' ? 'agent' : 'shared';
+    const agentId = String(req.query.agentId || 'manager');
+    const name = String(req.query.name || '');
+    res.json(employeeSystem.deleteWorkspaceFile(scope, agentId, name));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// --- OpenBot Context Compacting ---
+
+app.post('/api/team/compact', async (req, res) => {
+  try {
+    const { targetType = 'employee', targetId } = req.body || {};
+    if (!targetId) return res.status(400).json({ error: 'targetId is required' });
+    res.json(await employeeSystem.compactThread(targetType, targetId));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// --- OpenBot Crash-Safe FIFO Task Queue ---
+
+app.get('/api/team/queue', (_req, res) => {
+  res.json(employeeQueue.getQueueState());
+});
+
+app.post('/api/team/queue', (req, res) => {
+  try {
+    res.status(201).json(employeeQueue.enqueueTask(req.body || {}));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/team/queue/pause', (_req, res) => {
+  res.json(employeeQueue.pauseQueue());
+});
+
+app.post('/api/team/queue/resume', (_req, res) => {
+  res.json(employeeQueue.resumeQueue());
+});
+
+app.post('/api/team/queue/:id/cancel', (req, res) => {
+  try {
+    res.json(employeeQueue.cancelTask(req.params.id));
+  } catch (err) {
+    res.status(404).json({ error: err.message });
+  }
+});
+
+app.post('/api/team/queue/:id/retry', (req, res) => {
+  try {
+    res.json(employeeQueue.retryTask(req.params.id));
+  } catch (err) {
+    res.status(404).json({ error: err.message });
+  }
+});
+
+app.delete('/api/team/queue/completed', (_req, res) => {
+  res.json(employeeQueue.clearCompleted());
+});
+
+// --- Human-in-the-Loop Approval Inbox ---
+
+app.get('/api/approvals', (_req, res) => {
+  res.json(approvalService.getApprovalState());
+});
+
+app.put('/api/approvals/mode', (req, res) => {
+  try {
+    res.json(approvalService.setApprovalMode(req.body?.mode));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/approvals/:id/approve', (req, res) => {
+  try {
+    res.json(approvalService.resolveApproval(req.params.id, true, req.body?.note || ''));
+  } catch (err) {
+    res.status(404).json({ error: err.message });
+  }
+});
+
+app.post('/api/approvals/:id/deny', (req, res) => {
+  try {
+    res.json(approvalService.resolveApproval(req.params.id, false, req.body?.note || ''));
+  } catch (err) {
+    res.status(404).json({ error: err.message });
+  }
+});
+
+// --- OpenBot Marketplace & GitHub SKILL.md Importer ---
+
+app.get('/api/marketplace', (_req, res) => {
+  res.json(marketplaceCatalog.getCatalog());
+});
+
+app.post('/api/marketplace/install-agent', (req, res) => {
+  try {
+    res.json(marketplaceCatalog.installCatalogAgent(req.body?.id, employeeSystem));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/marketplace/install-skill', (req, res) => {
+  try {
+    res.json(marketplaceCatalog.installCatalogSkill(req.body?.id, skillsManager));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/marketplace/import-skill-url', async (req, res) => {
+  try {
+    res.json(await marketplaceCatalog.importSkillFromUrl(req.body?.url, skillsManager));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
   }
 });
 
@@ -970,4 +1132,11 @@ app.listen(ENV.PORT, () => {
     });
   mcpManager.connectEnabledServers().catch(() => {});
   taskScheduler.startSchedulerLoop();
+  employeeQueue.initQueueProcessor(async (item) =>
+    employeeSystem.streamTeamMessage({
+      targetType: item.targetType,
+      targetId: item.targetId,
+      message: item.message,
+    })
+  );
 });
