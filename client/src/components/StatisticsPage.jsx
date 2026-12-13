@@ -3,13 +3,24 @@ import { Activity, Cpu, Database, MessageSquare, Mic, Clock, RefreshCw } from 'l
 
 function KpiCard({ icon: Icon, label, value, sub }) {
   return (
-    <div className="workspace-card p-4 flex flex-col justify-between">
-      <div className="flex items-center justify-between text-[#9b9b99] mb-2">
-        <span className="text-[11px] font-medium tracking-wide">{label}</span>
-        <Icon className="w-4 h-4 text-[#d97757]" />
+    <div className="workspace-card p-3.5 sm:p-4 flex flex-col justify-between min-w-0 overflow-hidden">
+      <div className="flex items-center justify-between gap-2 text-[#9b9b99] mb-2 min-w-0">
+        <span className="text-[11px] font-medium tracking-wide truncate" title={label}>
+          {label}
+        </span>
+        <Icon className="w-4 h-4 text-[#d97757] shrink-0" />
       </div>
-      <div className="font-serif-display text-2xl sm:text-3xl text-[#ececec]">{value}</div>
-      {sub && <div className="text-[11px] text-[#8e8e8b] mt-1">{sub}</div>}
+      <div
+        className="font-serif-display text-xl sm:text-2xl text-[#ececec] truncate tabular-nums"
+        title={String(value)}
+      >
+        {value}
+      </div>
+      {sub && (
+        <div className="text-[11px] text-[#8e8e8b] mt-1 truncate" title={sub}>
+          {sub}
+        </div>
+      )}
     </div>
   );
 }
@@ -24,14 +35,18 @@ function MiniSparkline({ points, color = '#d97757', max = 100 }) {
   const path = points
     .map((v, i) => {
       const x = (i * step).toFixed(1);
-      const y = (h - (Math.min(max, Math.max(0, v)) / max) * (h - 6) - 3).toFixed(1);
+      const y = (h - (Math.min(max, Math.max(0, v)) / max) * (h - 8) - 4).toFixed(1);
       return `${i === 0 ? 'M' : 'L'}${x},${y}`;
     })
     .join(' ');
 
   return (
-    <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-14 overflow-visible">
-      <path d={path} fill="none" stroke={color} strokeWidth="2" />
+    <svg
+      viewBox={`0 0 ${w} ${h}`}
+      preserveAspectRatio="none"
+      className="w-full h-14 block overflow-hidden"
+    >
+      <path d={path} fill="none" stroke={color} strokeWidth="2" vectorEffect="non-scaling-stroke" />
     </svg>
   );
 }
@@ -78,8 +93,8 @@ export default function StatisticsPage() {
   return (
     <div className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 overflow-y-auto workspace-scroll space-y-5">
       {/* Header */}
-      <div className="flex items-center justify-between">
-        <div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
           <h2 className="font-serif-display text-2xl text-[#ececec]">
             System Telemetry & Usage Statistics
           </h2>
@@ -89,7 +104,7 @@ export default function StatisticsPage() {
         </div>
         <button
           onClick={fetchStats}
-          className="px-3 py-1.5 rounded-lg border border-white/[0.1] bg-[#282827] hover:bg-[#353533] text-[#ececec] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+          className="px-3 py-1.5 rounded-lg border border-white/[0.1] bg-[#282827] hover:bg-[#353533] text-[#ececec] text-xs font-medium flex items-center gap-1.5 cursor-pointer shrink-0"
         >
           <RefreshCw className="w-3.5 h-3.5" />
           Refresh
@@ -97,7 +112,7 @@ export default function StatisticsPage() {
       </div>
 
       {/* KPI Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
         <KpiCard
           icon={MessageSquare}
           label="Total Requests"
@@ -138,16 +153,16 @@ export default function StatisticsPage() {
 
       {/* Provider Split + 24h Activity */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-5 workspace-card p-4 space-y-4">
+        <div className="lg:col-span-5 workspace-card p-4 space-y-4 min-w-0 overflow-hidden">
           <h3 className="text-sm font-medium text-[#ececec]">
             Provider Routing Distribution
           </h3>
 
           <div className="space-y-3">
             <div>
-              <div className="flex justify-between text-xs mb-1">
-                <span className="text-[#d4d4d2]">OpenCode (Heavy / Cloud)</span>
-                <span className="text-[#f0a58d] font-mono">
+              <div className="flex items-center justify-between gap-2 text-xs mb-1">
+                <span className="text-[#d4d4d2] truncate">OpenCode (Heavy / Cloud)</span>
+                <span className="text-[#f0a58d] font-mono shrink-0">
                   {opencodeReq} req ({opencodePct}%)
                 </span>
               </div>
@@ -160,9 +175,9 @@ export default function StatisticsPage() {
             </div>
 
             <div>
-              <div className="flex justify-between text-xs mb-1">
-                <span className="text-[#d4d4d2]">Gemini API (Small / Direct)</span>
-                <span className="text-emerald-300 font-mono">
+              <div className="flex items-center justify-between gap-2 text-xs mb-1">
+                <span className="text-[#d4d4d2] truncate">Gemini API (Small / Direct)</span>
+                <span className="text-emerald-300 font-mono shrink-0">
                   {gemReq} req ({gemPct}%)
                 </span>
               </div>
@@ -177,17 +192,17 @@ export default function StatisticsPage() {
 
           {/* Live Host Sparklines */}
           <div className="pt-3 border-t border-white/[0.08] grid grid-cols-2 gap-3">
-            <div>
-              <div className="flex justify-between text-[11px] text-[#9b9b99]">
-                <span>Live CPU</span>
-                <span className="font-mono text-[#ececec]">{stats?.system?.cpu ?? 0}%</span>
+            <div className="min-w-0 overflow-hidden">
+              <div className="flex items-center justify-between gap-2 text-[11px] text-[#9b9b99]">
+                <span className="truncate">Live CPU</span>
+                <span className="font-mono text-[#ececec] shrink-0">{stats?.system?.cpu ?? 0}%</span>
               </div>
               <MiniSparkline points={sysHistory.map((p) => p.cpu)} color="#d97757" />
             </div>
-            <div>
-              <div className="flex justify-between text-[11px] text-[#9b9b99]">
-                <span>Live RAM</span>
-                <span className="font-mono text-[#ececec]">{stats?.system?.ram ?? 0}%</span>
+            <div className="min-w-0 overflow-hidden">
+              <div className="flex items-center justify-between gap-2 text-[11px] text-[#9b9b99]">
+                <span className="truncate">Live RAM</span>
+                <span className="font-mono text-[#ececec] shrink-0">{stats?.system?.ram ?? 0}%</span>
               </div>
               <MiniSparkline points={sysHistory.map((p) => p.ram)} color="#34d399" />
             </div>
@@ -195,29 +210,32 @@ export default function StatisticsPage() {
         </div>
 
         {/* 24-hour Activity Bar Chart */}
-        <div className="lg:col-span-7 workspace-card p-4 flex flex-col justify-between">
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="text-sm font-medium text-[#ececec]">
+        <div className="lg:col-span-7 workspace-card p-4 flex flex-col justify-between min-w-0 overflow-hidden">
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <h3 className="text-sm font-medium text-[#ececec] truncate">
               24-Hour Interaction Timeline
             </h3>
-            <span className="text-[11px] text-[#8e8e8b]">Requests / hour</span>
+            <span className="text-[11px] text-[#8e8e8b] shrink-0">Requests / hour</span>
           </div>
 
-          <div className="flex items-end gap-1.5 h-36 pt-2">
-            {timeline.map((b) => {
-              const hPct = Math.max(4, Math.round((b.requests / maxHourReq) * 100));
+          <div className="flex items-stretch gap-1 sm:gap-1.5 h-36 pt-1 overflow-hidden">
+            {timeline.map((b, idx) => {
+              const hPct = Math.max(4, Math.min(100, Math.round((b.requests / maxHourReq) * 100)));
+              const showLabel = idx % 3 === 0;
               return (
                 <div
                   key={b.key}
                   title={`${b.hour}: ${b.requests} requests, ${b.tokens} tokens`}
-                  className="flex-1 flex flex-col items-center justify-end h-full group"
+                  className="flex-1 min-w-0 flex flex-col items-center h-full group"
                 >
-                  <div
-                    className="w-full rounded-t bg-[#d97757]/60 group-hover:bg-[#d97757] transition-all"
-                    style={{ height: `${b.requests === 0 ? 3 : hPct}%` }}
-                  />
-                  <span className="mt-1 text-[9px] font-mono text-[#7c7c7a] hidden sm:block">
-                    {b.hour.slice(0, 2)}
+                  <div className="flex-1 w-full flex items-end min-h-0">
+                    <div
+                      className="w-full rounded-t bg-[#d97757]/60 group-hover:bg-[#d97757] transition-all"
+                      style={{ height: `${b.requests === 0 ? 4 : hPct}%` }}
+                    />
+                  </div>
+                  <span className="h-4 mt-1 flex items-center justify-center text-[9px] font-mono text-[#7c7c7a] leading-none whitespace-nowrap">
+                    {showLabel ? b.hour.slice(0, 2) : ''}
                   </span>
                 </div>
               );
@@ -228,7 +246,7 @@ export default function StatisticsPage() {
 
       {/* Model Breakdown + Recent Logs */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-5 workspace-card p-4">
+        <div className="lg:col-span-5 workspace-card p-4 min-w-0 overflow-hidden">
           <h3 className="text-sm font-medium text-[#ececec] mb-3">
             Model Breakdown
           </h3>
@@ -241,15 +259,17 @@ export default function StatisticsPage() {
               {stats.models.map((m) => (
                 <div
                   key={`${m.provider}:${m.model}`}
-                  className="flex items-center justify-between text-xs border-b border-white/[0.06] pb-2"
+                  className="flex items-center justify-between gap-2 text-xs border-b border-white/[0.06] pb-2 min-w-0"
                 >
-                  <div className="truncate pr-2">
-                    <div className="text-[#ececec] truncate font-mono">{m.model}</div>
-                    <div className="text-[11px] text-[#8e8e8b]">{m.provider}</div>
+                  <div className="min-w-0 flex-1 pr-2">
+                    <div className="text-[#ececec] truncate font-mono" title={m.model}>
+                      {m.model}
+                    </div>
+                    <div className="text-[11px] text-[#8e8e8b] truncate">{m.provider}</div>
                   </div>
                   <div className="text-right shrink-0 font-mono">
                     <div className="text-[#f0a58d]">{m.requests} req</div>
-                    <div className="text-[11px] text-[#8e8e8b]">
+                    <div className="text-[11px] text-[#8e8e8b] whitespace-nowrap">
                       {m.tokens.toLocaleString()} tok · {m.avgLatencyMs}ms
                     </div>
                   </div>
@@ -259,7 +279,7 @@ export default function StatisticsPage() {
           )}
         </div>
 
-        <div className="lg:col-span-7 workspace-card p-4">
+        <div className="lg:col-span-7 workspace-card p-4 min-w-0 overflow-hidden">
           <h3 className="text-sm font-medium text-[#ececec] mb-3">
             Recent Transmission Log
           </h3>
@@ -272,25 +292,33 @@ export default function StatisticsPage() {
               <table className="w-full text-left text-xs">
                 <thead className="text-[#8e8e8b] border-b border-white/[0.08]">
                   <tr>
-                    <th className="py-1.5 pr-2 font-medium">Time</th>
-                    <th className="py-1.5 pr-2 font-medium">Source</th>
-                    <th className="py-1.5 pr-2 font-medium">Model</th>
-                    <th className="py-1.5 pr-2 text-right font-medium">Tokens</th>
-                    <th className="py-1.5 text-right font-medium">Latency</th>
+                    <th className="py-1.5 pr-3 font-medium whitespace-nowrap">Time</th>
+                    <th className="py-1.5 pr-3 font-medium whitespace-nowrap">Source</th>
+                    <th className="py-1.5 pr-3 font-medium whitespace-nowrap">Model</th>
+                    <th className="py-1.5 pr-3 text-right font-medium whitespace-nowrap">Tokens</th>
+                    <th className="py-1.5 text-right font-medium whitespace-nowrap">Latency</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/[0.05] font-mono text-[11px]">
                   {stats.recentLogs.map((log) => (
                     <tr key={log.id} className="text-[#d4d4d2]">
-                      <td className="py-1.5 pr-2 text-[#8e8e8b]">
+                      <td className="py-1.5 pr-3 text-[#8e8e8b] whitespace-nowrap">
                         {new Date(log.timestamp).toLocaleTimeString()}
                       </td>
-                      <td className="py-1.5 pr-2 uppercase">{log.source}</td>
-                      <td className="py-1.5 pr-2 truncate max-w-[200px]">
-                        {log.provider}/{log.model}
+                      <td className="py-1.5 pr-3 uppercase whitespace-nowrap">
+                        <span className="inline-block truncate max-w-[96px] align-bottom" title={log.source}>
+                          {log.source}
+                        </span>
                       </td>
-                      <td className="py-1.5 pr-2 text-right">{log.tokens}</td>
-                      <td className="py-1.5 text-right text-[#f0a58d]">{log.latencyMs}ms</td>
+                      <td className="py-1.5 pr-3">
+                        <div className="truncate max-w-[180px]" title={`${log.provider}/${log.model}`}>
+                          {log.provider}/{log.model}
+                        </div>
+                      </td>
+                      <td className="py-1.5 pr-3 text-right whitespace-nowrap">{log.tokens}</td>
+                      <td className="py-1.5 text-right text-[#f0a58d] whitespace-nowrap">
+                        {log.latencyMs}ms
+                      </td>
                     </tr>
                   ))}
                 </tbody>

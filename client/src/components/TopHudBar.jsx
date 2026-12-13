@@ -116,7 +116,7 @@ const TopHudBar = React.memo(function TopHudBar({
         </div>
 
         {/* Top-Center: Trapezoid SYSTEM ONLINE + Unified Pill Nav Rail */}
-        <div className="order-3 sm:order-2 w-full sm:w-auto flex flex-col items-center">
+        <div className="order-3 sm:order-2 w-full sm:w-auto min-w-0 flex-1 flex flex-col items-center">
           <div className="relative flex items-center justify-center">
             <svg viewBox="0 0 420 34" className="w-[290px] sm:w-[390px] h-auto" fill="none">
               <path

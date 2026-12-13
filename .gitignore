@@ -2,6 +2,7 @@ node_modules/
 dist/
 client/public/vad/
 src-tauri/target/
+brag-output/
 .env
 data/
 .venv/
