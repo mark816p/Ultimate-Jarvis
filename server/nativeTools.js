@@ -5,6 +5,8 @@ import { promisify } from 'node:util';
 import * as appControl from './appControlService.js';
 import * as browserControl from './browserControlService.js';
 import * as claudeCodeService from './claudeCodeService.js';
+import * as backgroundCoding from './backgroundCoding.js';
+import * as proactiveSpeech from './proactiveSpeech.js';
 import * as codingEngine from './codingEngine.js';
 import * as activeTasksManager from './activeTasksManager.js';
 import * as mcpManager from './mcpManager.js';
@@ -158,6 +160,47 @@ export function getNativeTools(dispatchAiTaskFn) {
           },
         },
         required: ['prompt'],
+      },
+    },
+    {
+      fnName: 'jarvis__background_code',
+      serverId: 'native',
+      serverName: 'Background Coder',
+      toolName: 'background_code',
+      description:
+        'Dispatch a coding, debugging, refactoring, or planning task in the background so you can immediately reply to the user (e.g. "On that, sir.") without blocking. When finished, Jarvis automatically speaks the result or asks any clarifying question aloud.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          prompt: { type: 'string', description: 'Full coding or planning task prompt' },
+          title: { type: 'string', description: 'Short task title for Active Tasks' },
+          cwd: { type: 'string', description: 'Optional working directory path' },
+          askFollowUpAfterPlan: {
+            type: 'boolean',
+            description: 'Set true if the task should plan first and ask the user a clarifying question aloud',
+          },
+        },
+        required: ['prompt'],
+      },
+    },
+    {
+      fnName: 'jarvis__speak_proactive',
+      serverId: 'native',
+      serverName: 'Proactive Voice',
+      toolName: 'speak_proactive',
+      description:
+        'Speak an unprompted message aloud to the user and record it in chat (e.g. to announce progress, ask a clarifying question after planning, or alert the user).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          text: { type: 'string', description: 'Exact concise message for Jarvis to speak aloud' },
+          reason: { type: 'string', description: 'Short reason tag (e.g. planning_question, update, alert)' },
+          askFollowUp: {
+            type: 'boolean',
+            description: 'If true, opens the microphone follow-up window so the user can reply immediately without saying the wake word',
+          },
+        },
+        required: ['text'],
       },
     },
     {
@@ -436,6 +479,34 @@ export async function executeNativeTool(fnName, args = {}, dispatchAiTaskFn) {
         ok: true,
         serverName: 'Claude Code',
         toolName: 'claude_code',
+        output: JSON.stringify(res),
+      };
+    }
+    case 'jarvis__background_code': {
+      const res = backgroundCoding.dispatchBackgroundCoding({
+        prompt: args.prompt,
+        title: args.title,
+        workingDir: args.cwd,
+        notifyOnDone: true,
+        askFollowUpAfterPlan: Boolean(args.askFollowUpAfterPlan),
+      });
+      return {
+        ok: true,
+        serverName: 'Background Coder',
+        toolName: 'background_code',
+        output: JSON.stringify(res),
+      };
+    }
+    case 'jarvis__speak_proactive': {
+      const res = await proactiveSpeech.speakProactively(args.text, {
+        reason: args.reason || 'assistant_proactive',
+        askFollowUp: Boolean(args.askFollowUp),
+        recordInChat: true,
+      });
+      return {
+        ok: true,
+        serverName: 'Proactive Voice',
+        toolName: 'speak_proactive',
         output: JSON.stringify(res),
       };
     }

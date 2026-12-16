@@ -1146,3 +1146,10 @@ export async function init(opts = {}) {
 export function shutdown() {
   stop();
 }
+
+export function openFollowUpWindow(seconds = 15) {
+  const sec = Math.max(1, Number(seconds) || 15);
+  state.followUpUntil = Date.now() + sec * 1000;
+  emitStatus();
+  return state.followUpUntil;
+}

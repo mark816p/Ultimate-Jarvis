@@ -25,6 +25,8 @@ import * as activeTasksManager from './activeTasksManager.js';
 import * as appControl from './appControlService.js';
 import * as browserControl from './browserControlService.js';
 import * as claudeCodeService from './claudeCodeService.js';
+import * as backgroundCoding from './backgroundCoding.js';
+import * as proactiveSpeech from './proactiveSpeech.js';
 import * as wakeWordService from './wakeWordService.js';
 import * as voiceReflexes from './voiceReflexes.js';
 import * as employeeSystem from './employeeSystem.js';
@@ -953,6 +955,57 @@ app.post('/api/active-tasks/claude-code', async (req, res) => {
       waitForCompletion,
     });
     res.status(201).json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/active-tasks/coding', (req, res) => {
+  try {
+    const {
+      title,
+      prompt,
+      cwd,
+      notifyOnDone = true,
+      askFollowUpAfterPlan = false,
+    } = req.body || {};
+    if (!prompt || !String(prompt).trim()) {
+      return res.status(400).json({ error: 'Prompt is required' });
+    }
+    const result = backgroundCoding.dispatchBackgroundCoding({
+      title,
+      prompt,
+      workingDir: cwd,
+      notifyOnDone,
+      askFollowUpAfterPlan,
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/voice/speak', async (req, res) => {
+  try {
+    const {
+      text,
+      reason = 'manual_proactive',
+      speak = true,
+      askFollowUp = false,
+      recordInChat = true,
+      followUpSeconds = 18,
+    } = req.body || {};
+    if (!text || !String(text).trim()) {
+      return res.status(400).json({ error: 'text is required' });
+    }
+    const result = await proactiveSpeech.speakProactively(text, {
+      reason,
+      speak,
+      askFollowUp,
+      recordInChat,
+      followUpSeconds,
+    });
+    res.json(result);
   } catch (err) {
     res.status(400).json({ error: err.message });
   }

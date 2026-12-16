@@ -1,5 +1,6 @@
 import { broadcastEvent } from './events.js';
 import * as conversationStore from './conversationStore.js';
+import * as backgroundCoding from './backgroundCoding.js';
 
 const TAB_ROUTES = [
   { rx: /\b(team|employees?|agents?|coworkers?|openbot|workforce|home|main\s+screen)\b/i, tab: 'team', label: 'the Employee Agents Workspace' },
@@ -114,6 +115,47 @@ export function matchAndRunReflex(rawText, { clearHistoryFn } = {}) {
           server: 'Settings',
           ok: true,
           preview: JSON.stringify({ clearedChat: true }),
+        },
+      ],
+    };
+  }
+
+  // 4. Instant Background Coding Dispatch (guarded so informational questions are never hijacked)
+  const rawTrimmed = String(rawText || '').trim();
+  const isQuestion =
+    rawTrimmed.endsWith('?') ||
+    /^(?:what|why|how|when|where|who|which|explain|describe|tell\s+me|can\s+you\s+explain|is\s+there|are\s+there|do\s+we|does\s+it)\b/i.test(
+      clean
+    );
+
+  const isCodingCommand =
+    !isQuestion &&
+    clean.length >= 12 &&
+    (/^(?:please\s+)?(?:in\s+the\s+background\s+)?(?:code|write\s+(?:the\s+)?code(?:\s+for|\s+to)?|implement|refactor|fix\s+(?:the\s+)?(?:bug|issue|error)|debug|build\s+(?:a|an|the)|add\s+(?:a|an|the)\s+(?:feature|endpoint|component|function|test|page)|create\s+(?:a|an|the)\s+(?:script|component|endpoint|file|function|test)|update\s+(?:the\s+)?(?:code|file|component|server|client))\b/i.test(
+      clean
+    ) ||
+      (/\bbackground\b/i.test(clean) && /\b(?:code|coding|fix|implement|refactor|build|debug|edit)\b/i.test(clean)));
+
+  if (isCodingCommand) {
+    const dispatched = backgroundCoding.dispatchBackgroundCoding({
+      prompt: clean,
+      notifyOnDone: true,
+      askFollowUpAfterPlan: /\bplan\b/i.test(clean),
+    });
+    return {
+      reply: "On that, sir. I'm coding that in the background now — I'll update you as soon as it's ready.",
+      provider: 'reflex',
+      model: 'instant-reflex',
+      latencyMs: 3,
+      tokens: 0,
+      fallbackNotice: null,
+      activeSkills: [],
+      toolCalls: [
+        {
+          name: 'background_code',
+          server: 'Background Coder',
+          ok: true,
+          preview: JSON.stringify(dispatched),
         },
       ],
     };

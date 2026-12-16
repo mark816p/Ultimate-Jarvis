@@ -77,6 +77,11 @@ export default function App() {
     } catch {}
   }, []);
 
+  const seenProactiveIdsRef = useRef(new Set());
+  const speakTextRef = useRef(null);
+  const voiceAutoSpeakRef = useRef(true);
+  voiceAutoSpeakRef.current = settings.voiceAutoSpeak !== false;
+
   const loadActiveTasks = useCallback(async () => {
     try {
       const res = await fetch('/api/active-tasks');
@@ -203,6 +208,23 @@ export default function App() {
     });
     es.addEventListener('chat_updated', () => {
       loadChatHistory();
+    });
+    es.addEventListener('proactive_speak', (e) => {
+      try {
+        const payload = JSON.parse(e.data);
+        if (!payload?.text) return;
+        if (payload.id) {
+          if (seenProactiveIdsRef.current.has(payload.id)) return;
+          seenProactiveIdsRef.current.add(payload.id);
+          if (seenProactiveIdsRef.current.size > 120) {
+            const first = seenProactiveIdsRef.current.values().next().value;
+            seenProactiveIdsRef.current.delete(first);
+          }
+        }
+        if (payload.speak !== false && voiceAutoSpeakRef.current && speakTextRef.current) {
+          speakTextRef.current(payload.text);
+        }
+      } catch {}
     });
     es.addEventListener('ui_navigate', (e) => {
       try {
@@ -378,6 +400,7 @@ export default function App() {
     voiceSpeed: settings.voiceSpeed,
     onNewExchange: handleVoiceExchange,
   });
+  speakTextRef.current = speakText;
 
   const handleSendMessage = async (text) => {
     const now = Date.now();

@@ -119,6 +119,18 @@ export function requestApproval({ agentId, agentName, toolName, summary = '', ar
 
     pendingMap.set(id, { record, resolve, timer });
     broadcastEvent('approvals_updated', getApprovalState());
+    import('./proactiveSpeech.js')
+      .then(({ speakProactively }) =>
+        speakProactively(
+          `Sir, ${record.agentName} needs your approval to run ${record.toolName}.`,
+          {
+            reason: 'approval_required',
+            askFollowUp: false,
+            recordInChat: false,
+          }
+        )
+      )
+      .catch(() => {});
   });
 }
 

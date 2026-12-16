@@ -248,6 +248,48 @@ export function appendExchange(userText, result, source = 'chat', { skipManagerS
   return conv;
 }
 
+export function appendProactiveMessage(
+  text,
+  { source = 'proactive', reason = 'update', model = 'jarvis-proactive', toolCalls = [], skipManagerSync = false } = {}
+) {
+  const clean = String(text || '').trim();
+  if (!clean) return getActiveConversation();
+  const conv = getActiveConversation();
+  const now = Date.now();
+  const iso = new Date(now).toISOString();
+
+  conv.messages.push({
+    id: `${now}-p`,
+    role: 'assistant',
+    content: clean,
+    provider: 'proactive',
+    model,
+    proactive: true,
+    proactiveReason: reason,
+    toolCalls: Array.isArray(toolCalls) ? toolCalls : [],
+    source,
+    timestamp: iso,
+  });
+
+  if (conv.messages.length > MAX_MESSAGES_PER_THREAD) {
+    conv.messages = conv.messages.slice(-MAX_MESSAGES_PER_THREAD);
+  }
+  conv.updatedAt = iso;
+  saveStore();
+  mirrorActiveConversationToObsidian(conv);
+  if (!skipManagerSync) {
+    notifySyncListeners('append', conv);
+  }
+  broadcastEvent('chat_updated', {
+    conversationId: conv.id,
+    source,
+    proactive: true,
+    reason,
+    count: conv.messages.length,
+  });
+  return conv;
+}
+
 export function getLlmContext(maxRecent = RECENT_CONTEXT_COUNT) {
   const conv = getActiveConversation();
   const recentMessages = conv.messages

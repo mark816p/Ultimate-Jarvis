@@ -10,6 +10,10 @@ export function registerSseClient(res) {
   });
 }
 
+export function getSseClientCount() {
+  return clients.size;
+}
+
 export function broadcastEvent(event, payload) {
   const frame = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
   for (const res of clients) {
