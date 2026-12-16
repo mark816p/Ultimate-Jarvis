@@ -40,7 +40,7 @@ function isProtectedSecretFile(absPath) {
 
 function redactSecrets(text) {
   let out = String(text || '');
-  for (const val of [ENV.GEMINI_API_KEY, ENV.OPENCODE_API_KEY, ENV.ELEVENLABS_API_KEY]) {
+  for (const val of [ENV.GEMINI_API_KEY, ENV.OPENCODE_API_KEY, ENV.ELEVENLABS_API_KEY, ENV.FISH_AUDIO_API_KEY]) {
     if (val && val.length >= 8) {
       out = out.split(val).join('[REDACTED_SECRET]');
     }

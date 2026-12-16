@@ -5,8 +5,8 @@ const MAX_TTS_CACHE = 40;
 const MAX_CACHEABLE_CHARS = 280;
 const ttsCache = new Map();
 
-function buildTtsCacheKey({ voiceId, presetKey, speed, text }) {
-  return `${voiceId}|${presetKey}|${speed.toFixed(2)}|${text}`;
+function buildTtsCacheKey({ provider, voiceId, presetKey, speed, text }) {
+  return `${provider}|${voiceId}|${presetKey}|${speed.toFixed(2)}|${text}`;
 }
 
 export function storeTtsCache(key, buffer) {
@@ -88,14 +88,71 @@ export function shapeProsodyForJarvis(text) {
   return out;
 }
 
+function resolveFishVoiceId(requestedVoiceId) {
+  const val = String(requestedVoiceId || '').trim();
+  // Fish Audio reference_id values are 32-char hex IDs; ignore ElevenLabs IDs stored in legacy settings
+  if (/^[a-f0-9]{32}$/i.test(val)) return val;
+  return ENV.FISH_AUDIO_VOICE_ID || '612b878b113047d9a770c069c8b4fdfe';
+}
+
+async function synthesizeFishStream({ text, voiceId, speed, cacheKey }) {
+  const referenceId = resolveFishVoiceId(voiceId);
+  const primaryModel = ENV.FISH_AUDIO_MODEL || 's3-pro-free';
+  const models = [primaryModel];
+  if (!models.includes('s2.1-pro-free')) models.push('s2.1-pro-free');
+
+  let lastErr = null;
+  for (const model of models) {
+    try {
+      const res = await fetch('https://api.fish.audio/v1/tts', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${ENV.FISH_AUDIO_API_KEY}`,
+          'Content-Type': 'application/json',
+          model,
+        },
+        body: JSON.stringify({
+          text,
+          reference_id: referenceId,
+          format: 'mp3',
+          latency: 'balanced',
+          prosody: { speed, volume: 0 },
+        }),
+        signal: AbortSignal.timeout(25000),
+      });
+
+      if (!res.ok || !res.body) {
+        const errText = await res.text().catch(() => '');
+        lastErr = new Error(`FishAudio ${model} ${res.status}: ${errText.slice(0, 200)}`);
+        continue;
+      }
+
+      telemetry.recordTtsCall();
+      return {
+        webStream: res.body,
+        cacheKey: text.length <= MAX_CACHEABLE_CHARS ? cacheKey : null,
+        cacheHit: false,
+        contentType: 'audio/mpeg',
+      };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('Fish Audio speech synthesis failed');
+}
+
 /**
- * Synthesize natural, low-latency speech stream using ElevenLabs Flash v2.5
- * streaming endpoint (optimize_streaming_latency=4, mp3_22050_32) with in-memory LRU cache,
- * falling back automatically to eleven_multilingual_v2 if Flash v2.5 fails.
+ * Synthesize natural, low-latency speech stream using Fish Audio (free s3-pro-free / s2.1-pro-free)
+ * when configured, or ElevenLabs Flash v2.5 with automatic fallback and in-memory LRU caching.
  */
 export async function synthesizeSpeechStream(rawText, options = {}) {
   const settings = getSettings();
-  const voiceId = options.voiceId || settings.voiceId || ENV.ELEVENLABS_VOICE_ID;
+  const useFish =
+    Boolean(ENV.FISH_AUDIO_API_KEY) &&
+    (ENV.TTS_PROVIDER === 'fish' || !ENV.ELEVENLABS_API_KEY);
+  const voiceId = useFish
+    ? resolveFishVoiceId(options.voiceId)
+    : options.voiceId || settings.voiceId || ENV.ELEVENLABS_VOICE_ID;
   const presetKey = options.voicePreset || settings.voicePreset || 'natural';
   const preset = VOICE_PRESETS[presetKey] || VOICE_PRESETS.natural;
 
@@ -108,7 +165,13 @@ export async function synthesizeSpeechStream(rawText, options = {}) {
     throw new Error('No text provided for speech synthesis');
   }
 
-  const key = buildTtsCacheKey({ voiceId, presetKey, speed, text });
+  const key = buildTtsCacheKey({
+    provider: useFish ? 'fish' : 'elevenlabs',
+    voiceId,
+    presetKey,
+    speed,
+    text,
+  });
   const cachedBuffer = getTtsFromCache(key);
   if (cachedBuffer) {
     return {
@@ -119,8 +182,17 @@ export async function synthesizeSpeechStream(rawText, options = {}) {
     };
   }
 
+  if (useFish) {
+    try {
+      return await synthesizeFishStream({ text, voiceId, speed, cacheKey: key });
+    } catch (fishErr) {
+      if (!ENV.ELEVENLABS_API_KEY) throw fishErr;
+      console.warn(`[TTS] Fish Audio failed (${fishErr.message}); falling back to ElevenLabs`);
+    }
+  }
+
   if (!ENV.ELEVENLABS_API_KEY) {
-    throw new Error('ELEVENLABS_API_KEY is not configured');
+    throw new Error('No TTS API key configured (FISH_AUDIO_API_KEY or ELEVENLABS_API_KEY)');
   }
 
   const attempts = [

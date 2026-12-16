@@ -30,6 +30,10 @@ export const ENV = {
   OPENCODE_BASE_URL: (process.env.OPENCODE_BASE_URL || 'https://opencode.ai/zen/v1').replace(/\/+$/, ''),
   ELEVENLABS_API_KEY: process.env.ELEVENLABS_API_KEY || '',
   ELEVENLABS_VOICE_ID: process.env.ELEVENLABS_VOICE_ID || 'onwK4e9ZLuTAKqWW03F9',
+  TTS_PROVIDER: (process.env.TTS_PROVIDER || (process.env.FISH_AUDIO_API_KEY ? 'fish' : 'elevenlabs')).toLowerCase(),
+  FISH_AUDIO_API_KEY: process.env.FISH_AUDIO_API_KEY || '',
+  FISH_AUDIO_VOICE_ID: process.env.FISH_AUDIO_VOICE_ID || '612b878b113047d9a770c069c8b4fdfe',
+  FISH_AUDIO_MODEL: process.env.FISH_AUDIO_MODEL || 's3-pro-free',
   OBSIDIAN_VAULT_PATH: process.env.OBSIDIAN_VAULT_PATH
     ? path.resolve(ROOT_DIR, process.env.OBSIDIAN_VAULT_PATH)
     : path.join(ROOT_DIR, 'obsidian-vault'),

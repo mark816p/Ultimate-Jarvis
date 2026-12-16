@@ -16,3 +16,7 @@ _Automatically curated by J.A.R.V.I.S. from conversations._
 - Employee system module is server/employeeSystem.js.
 - Saved warm-dark UI design rules to Knowledge Manager under topic Warm-Dark-Tokens.
 - Project Helios is currently designated as a strategic initiative in development.
+- User intends to assign a quick task to the assistant.
+- The user instructed JARVIS to monitor and select people.
+- The user and JARVIS have a project codename called Project Helios.
+- The project code name is Project Helios.
